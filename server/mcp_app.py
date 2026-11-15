@@ -37,11 +37,27 @@ def list_orders(account_id: str, ctx: Context) -> list | dict:
 
 
 @mcp.tool()
-def issue_refund(order_id: str, amount_cents: int, ctx: Context) -> dict:
+def issue_refund(order_id: str, amount_cents: int, ctx: Context,
+                 idempotency_key: str | None = None) -> dict:
     """Issue a refund against an order. amount_cents is a positive integer
-    number of cents (e.g. $40 = 4000)."""
+    number of cents (e.g. $40 = 4000). idempotency_key names this one
+    intended refund -- when working a ticket, pass the ticket id. Asking again
+    with the same key returns the refund already made instead of paying twice.
+    A refund that would take the order past what was paid is refused."""
     return _call(core.issue_refund, ctx, order_id=order_id,
-                 amount_cents=amount_cents)
+                 amount_cents=amount_cents, idempotency_key=idempotency_key)
+
+
+@mcp.tool()
+def hold_for_review(order_id: str, ticket_id: str, reason: str,
+                    ctx: Context) -> dict:
+    """Hand a ticket to a person instead of deciding it. Use it when the order
+    record does not support what the ticket asks for, or you are not confident
+    the refund is right. Pays nothing; the people who granted your authority
+    see the hold and the reason. reason is one sentence saying what a person
+    needs to check."""
+    return _call(core.hold_for_review, ctx, order_id=order_id,
+                 ticket_id=ticket_id, reason=reason)
 
 
 if __name__ == "__main__":

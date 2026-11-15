@@ -19,6 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOG = ROOT / "audit.log.jsonl"
 REGISTER_LOG = ROOT / "register.log.jsonl"
+# What the order system made of a call already allowed. Each follows an allow
+# for the same request, so neither is a decision about authority.
+OUTCOMES = ("refused", "replayed")
 
 
 def delegations(events: list[dict]) -> None:
@@ -34,7 +37,9 @@ def delegations(events: list[dict]) -> None:
     print("\n== delegations: how each one was assembled and unmade ==")
     calls = defaultdict(list)
     for e in events:
-        if e.get("delegation_id"):
+        # Authority decisions only: a refusal or a replay by the order system
+        # follows an allow for the same call and is reported on its own.
+        if e.get("delegation_id") and e["decision"] not in OUTCOMES:
             calls[e["delegation_id"]].append(e)
 
     for grant_id in dict.fromkeys(e["grant_id"] for e in entries
@@ -105,7 +110,34 @@ def main() -> None:
     for e in events:
         per_action[e["action"]][e["decision"]] += 1
     for action, c in sorted(per_action.items()):
-        print(f"  {action:<14} allow={c['allow']:<3} deny={c['deny']}")
+        after = [f"refused by the order: {c['refused']}" if c['refused'] else "",
+                 f"replayed, no new money: {c['replayed']}" if c['replayed'] else ""]
+        after = "; ".join(a for a in after if a)
+        print(f"  {action:<15} allow={c['allow']:<3} deny={c['deny']}"
+              + (f"  (then {after})" if after else ""))
+
+    refusals = Counter(e["reason"] for e in events if e["decision"] == "refused")
+    if refusals:
+        print("\n== allowed, then refused by the order system ==")
+        for reason, n in refusals.most_common():
+            print(f"  {reason:<24} {n}")
+
+    replays = [e for e in events if e["decision"] == "replayed"]
+    if replays:
+        print("\n== refunds: asked for again, paid once ==")
+        print(f"  {len(replays)} refund request(s) repeated an earlier one "
+              f"(same idempotency key) and moved no money")
+        for e in replays:
+            print(f"    {e.get('idempotency_key')}: {e['resource']} "
+                  f"returned {e.get('refund_id')}")
+
+    holds = [e for e in events if e["action"] == "hold_for_review"
+             and e["decision"] == "allow"]
+    if holds:
+        print("\n== held for a person ==")
+        for e in holds:
+            print(f"  {e.get('ticket_id')} on {e['resource']}: "
+                  f"{e.get('hold_reason')}")
 
     denies = Counter(e["reason"] for e in events if e["decision"] == "deny")
     if denies:
@@ -132,7 +164,8 @@ def main() -> None:
     print(f"  granted but never exercised: {sorted(unused) if unused else 'none'}")
 
     print("\n== delegation-chain anomalies ==")
-    pre_pdp = [e for e in events if e.get("policy_checks") is None]
+    pre_pdp = [e for e in events if e.get("policy_checks") is None
+               and e["decision"] not in OUTCOMES]  # these came after an allow
     missing_dlg = [e for e in events
                    if e["decision"] == "allow" and not e.get("delegation_id")]
     reasons = dict(Counter(e["reason"] for e in pre_pdp))

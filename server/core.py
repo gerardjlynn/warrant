@@ -94,10 +94,12 @@ def _authn(authorization: str | None, request_id: str, action: str,
 
 def _authorize(claims: dict, request_id: str, action: str, resource: str,
                account_id: str, required_scope: str,
-               amount_cents: int | None = None) -> None:
+               amount_cents: int | None = None,
+               extra: dict | None = None) -> None:
     """Resolve the delegation, one BatchCheck, audit the composed decision;
     raise on deny. The check set is unchanged -- resolution happens before it
-    and adds no check."""
+    and adds no check. `extra` is recorded on the decision event as-is (the
+    ticket a call is for, a hold's reason) and plays no part in deciding."""
     delegation, unresolved, grant_state = _resolve_delegation(
         claims, account_id, required_scope)
     try:
@@ -133,6 +135,7 @@ def _authorize(claims: dict, request_id: str, action: str, resource: str,
                  grant_state_at_decision=grant_state)
     if decisive:
         event["decisive_check"] = decisive
+    event.update(extra or {})
     audit(**event)
     if decision != "allow":
         raise ToolDenied(403, reason)
@@ -172,7 +175,7 @@ def list_orders(authorization: str | None, account_id: str) -> list[dict]:
 
 
 def issue_refund(authorization: str | None, order_id: str,
-                 amount_cents: int) -> dict:
+                 amount_cents: int, idempotency_key: str | None = None) -> dict:
     request_id = f"req_{uuid.uuid4().hex[:12]}"
     resource = f"order:{order_id}"
     claims = _authn(authorization, request_id, "issue_refund", resource,
@@ -187,5 +190,62 @@ def issue_refund(authorization: str | None, order_id: str,
                               "issue_refund", "refunds:issue")
     _authorize(claims, request_id, "issue_refund", resource,
                account_id=order["account_id"], required_scope="refunds:issue",
-               amount_cents=amount_cents)
-    return orders.issue_refund(order_id, amount_cents)
+               amount_cents=amount_cents,
+               extra={"idempotency_key": idempotency_key} if idempotency_key
+               else None)
+    # Authority first: a withdrawn agent is told delegation_revoked even when
+    # repeating a refund it made earlier. Then the order's own rules.
+    try:
+        refund = orders.issue_refund(order_id, amount_cents,
+                                     idempotency_key=idempotency_key)
+    except orders.RefundRefused as e:
+        # The call was allowed and is recorded as such above; this second
+        # event says what became of it. "refused", not "deny", so the
+        # allowed/denied counts of authority decisions stay true.
+        audit(**_base_event(request_id, claims, "issue_refund", resource,
+                            "refunds:issue"),
+              account_id=order["account_id"], amount_cents=amount_cents,
+              decision="refused", reason=e.reason, refused_by="order_system",
+              idempotency_key=idempotency_key, policy_checks=None,
+              token_valid_at_decision=True)
+        raise ToolDenied(409, e.reason)
+    if refund.get("replayed"):
+        # Allowed above, but no money moved: the order system returned the
+        # refund this key already made. Without this event the log would read
+        # as two refunds where there was one.
+        audit(**_base_event(request_id, claims, "issue_refund", resource,
+                            "refunds:issue"),
+              account_id=order["account_id"], amount_cents=amount_cents,
+              decision="replayed", reason="same_idempotency_key",
+              replayed_by="order_system", refund_id=refund["refund_id"],
+              idempotency_key=idempotency_key, policy_checks=None,
+              token_valid_at_decision=True)
+    return refund
+
+
+def hold_for_review(authorization: str | None, order_id: str, ticket_id: str,
+                    reason: str) -> dict:
+    """Hand a ticket to a person instead of deciding it. Pays nothing.
+
+    It needs only the authority to read the order (orders:read on its account):
+    declining to act should never require more authority than looking. It is
+    still a call under the grant, decided and logged like any other, so a
+    withdrawn agent cannot leave holds behind it.
+    """
+    request_id = f"req_{uuid.uuid4().hex[:12]}"
+    resource = f"order:{order_id}"
+    claims = _authn(authorization, request_id, "hold_for_review", resource,
+                    "orders:read")
+    reason = (reason or "").strip()
+    if not reason:
+        audit(**_base_event(request_id, claims, "hold_for_review", resource,
+                            "orders:read"),
+              decision="deny", reason="hold_needs_a_reason", policy_checks=None,
+              token_valid_at_decision=True)
+        raise ToolDenied(400, "hold_needs_a_reason")
+    order = _get_order_or_404(order_id, request_id, claims,
+                              "hold_for_review", "orders:read")
+    _authorize(claims, request_id, "hold_for_review", resource,
+               account_id=order["account_id"], required_scope="orders:read",
+               extra={"ticket_id": ticket_id, "hold_reason": reason})
+    return orders.hold(order_id, ticket_id, reason)

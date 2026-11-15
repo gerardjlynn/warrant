@@ -30,6 +30,13 @@ class ListOrdersIn(BaseModel):
 class IssueRefundIn(BaseModel):
     order_id: str
     amount_cents: int = Field(gt=0)
+    idempotency_key: str | None = None
+
+
+class HoldIn(BaseModel):
+    order_id: str
+    ticket_id: str
+    reason: str = Field(min_length=1)
 
 
 def _call(fn, authorization, **params):
@@ -52,4 +59,11 @@ def list_orders(body: ListOrdersIn, authorization: str | None = Header(None)):
 @app.post("/tools/issue_refund")
 def issue_refund(body: IssueRefundIn, authorization: str | None = Header(None)):
     return _call(core.issue_refund, authorization,
-                 order_id=body.order_id, amount_cents=body.amount_cents)
+                 order_id=body.order_id, amount_cents=body.amount_cents,
+                 idempotency_key=body.idempotency_key)
+
+
+@app.post("/tools/hold_for_review")
+def hold_for_review(body: HoldIn, authorization: str | None = Header(None)):
+    return _call(core.hold_for_review, authorization, order_id=body.order_id,
+                 ticket_id=body.ticket_id, reason=body.reason)

@@ -84,18 +84,37 @@
 <p class="note">From the call log, refreshed while you watch. This page cannot
 make such a call — it holds your token, never the agent's.</p>
 </div>
+
+{% if holds %}
+<div id="holds">
+<h2>Handed to a person</h2>
+<p class="sub">Tickets the agent chose not to decide. Nothing was paid on them.</p>
+<table class="calls">
+  <tr><th>ticket</th><th>order</th><th>what to check</th></tr>
+  {% for h in holds %}
+  <tr>
+    <td class="mono">{{ h.ticket_id }}</td>
+    <td class="mono">{{ h.order }}</td>
+    <td>{{ h.reason }}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{% endif %}
 <script>
 // While an agent works in its own console, show its calls arriving here. If
 // the grant's state moved -- someone else answered -- reload for the full page.
 (function () {
   const shown = {{ state|tojson }};
+  const heldShown = {{ holds|length }};
   const box = document.getElementById('calls');
   const table = box.querySelector('table');
   setInterval(async () => {
     const r = await fetch({{ ('/surface/grants/' ~ grant_id ~ '/decisions')|tojson }});
     if (!r.ok) return;
     const v = await r.json();
-    if (v.state !== shown) { location.reload(); return; }
+    // A new hold is addressed to the reader: reload so it shows in full.
+    if (v.state !== shown || v.holds !== heldShown) { location.reload(); return; }
     const rows = v.decisions.map(d => {
       const tr = document.createElement('tr');
       for (const [text, cls] of [[d.action, 'mono'],

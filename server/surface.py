@@ -209,6 +209,25 @@ def _recent_decisions(grant_id: str, limit: int = 4) -> list[dict]:
     return rows[-limit:][::-1]
 
 
+def _holds(grant_id: str) -> list[dict]:
+    """Tickets the agent handed back instead of deciding, newest first: the
+    people who granted the authority are the ones a hold is addressed to."""
+    if not AUDIT_LOG.exists():
+        return []
+    rows = []
+    for line in AUDIT_LOG.read_text().splitlines():
+        if not line.strip():
+            continue
+        e = json.loads(line)
+        if (e.get("delegation_id") == grant_id
+                and e.get("action") == "hold_for_review"
+                and e.get("decision") == "allow"):
+            rows.append({"ticket_id": e.get("ticket_id"),
+                         "order": e["resource"].removeprefix("order:"),
+                         "reason": e.get("hold_reason"), "ts": e["ts"]})
+    return rows[::-1]
+
+
 def _grant_view(grant_id: str, username: str) -> dict:
     grant = REGISTER.grant(grant_id)
     request = grant["request"]
@@ -247,6 +266,7 @@ def _grant_view(grant_id: str, username: str) -> dict:
                       and not grant.get("closed")),
         "agreement": _agreement(grant, revision),
         "decisions": _recent_decisions(grant_id),
+        "holds": _holds(grant_id),
         # The consequence, in the terms an onlooker cares about. Everything else
         # on the page is machinery for deciding this one sentence.
         "authority": compute_state(grant) == EFFECTIVE,
@@ -317,7 +337,7 @@ def decisions(grant_id: str, request: Request):
     if not view["roles"]:
         return JSONResponse({"error": "not a party"}, status_code=403)
     return {"state": view["state"], "authority": view["authority"],
-            "decisions": view["decisions"]}
+            "decisions": view["decisions"], "holds": len(view["holds"])}
 
 
 # ---------------- acting ----------------

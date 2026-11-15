@@ -327,3 +327,25 @@ def test_the_surface_cannot_act_as_the_agent(app):
     client, _ = app
     routes = [r.path for r in client.app.routes if hasattr(r, "path")]
     assert not [r for r in routes if r.startswith("/surface") and "tool" in r]
+
+
+def test_a_hold_reaches_the_people_who_granted_the_authority(app, tmp_path,
+                                                            monkeypatch):
+    """The agent's "I'm not sure" has to land somewhere a person reads, or it
+    is only a sentence in a summary nobody acts on."""
+    import json
+    client, reg = app
+    propose(reg, {"op": "all_of", "grantors": [ALICE, BOB]}, grant_id="dlg-1")
+    log = tmp_path / "audit.log.jsonl"
+    log.write_text(json.dumps({
+        "ts": 1.0, "delegation_id": "dlg-1", "action": "hold_for_review",
+        "decision": "allow", "reason": "assigned_rep_with_active_delegation",
+        "resource": "order:1044", "ticket_id": "T-105",
+        "hold_reason": "Record shows one charge; check the card statement.",
+        "policy_checks": {"rep_assigned": True}}) + "\n")
+    monkeypatch.setattr(surface, "AUDIT_LOG", log)
+    page = sign_in(client, BOB).get("/surface/grants/dlg-1").text
+    assert "Handed to a person" in page
+    assert "T-105" in page and "check the card statement" in page
+    r = client.get("/surface/grants/dlg-1/decisions")
+    assert r.json()["holds"] == 1

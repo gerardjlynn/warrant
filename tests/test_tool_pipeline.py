@@ -45,7 +45,7 @@ class Recorder:
             self.events.append(event)
             return event
 
-        def issue_refund(order_id, amount_cents):
+        def issue_refund(order_id, amount_cents, idempotency_key=None):
             self.store_writes.append((order_id, amount_cents))
             return {"refund_id": "rf_test", "order_id": order_id,
                     "amount_cents": amount_cents}
