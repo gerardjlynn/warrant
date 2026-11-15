@@ -313,8 +313,9 @@ claims plus a `jti` hash).
 
 ## Run it
 
-Prereqs: Docker, Python 3.11+, an `ANTHROPIC_API_KEY` in the environment
-(the curl demo needs no API key).
+Prereqs: Docker, Python 3.11+, and access to the Claude API: either sign in
+once with `ant auth login` or set `ANTHROPIC_API_KEY` (the curl demo needs
+neither).
 
 ```bash
 make bootstrap    # keycloak + openfga up, agent registered via DCR, mappers +
@@ -443,5 +444,5 @@ MIT. See [`LICENSE`](LICENSE).
 ---
 
 Built with [Claude Code](https://claude.com/product/claude-code); the agent
-loop runs on Claude (`claude-opus-4-8`) via the Anthropic API with the SDK's
+loop runs on Claude (`claude-opus-5-5`) via the Anthropic API with the SDK's
 tool runner and MCP helpers.

@@ -46,7 +46,7 @@ ENV = dict(line.split("=", 1)
            for line in (ROOT / ".env.generated").read_text().splitlines()
            if "=" in line)
 
-MODEL = "claude-opus-4-8"
+MODEL = "claude-opus-5-5"
 MCP_URL = "http://localhost:8091/mcp"
 API_URL = "http://localhost:8090"
 KC_TOKEN = f"{ENV['KC_URL']}/realms/{ENV['KC_REALM']}/protocol/openid-connect/token"
