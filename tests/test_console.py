@@ -91,3 +91,42 @@ def test_denials_are_read_off_the_tool_servers_structured_result():
         == ("deny", "delegation_revoked")
     assert console.decision_of('{"refund_id": "rf_0001"}') == ("allow", None)
     assert console.decision_of("not json") == ("allow", None)
+
+
+def test_every_model_caches_but_only_opus_and_sonnet_ask_for_fallback():
+    """Haiku 5.5 has no server-side fallback, so asking for one there would
+    fail the request; caching is wanted on all of them."""
+    for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"):
+        opts = console.request_options(model)
+        assert opts["cache_control"] == {"type": "ephemeral"}
+        assert ("fallbacks" in opts) == (model != "claude-haiku-5-5")
+
+
+class FakeUsage:
+    def __init__(self, i, o, r=0, w=0):
+        self.input_tokens, self.output_tokens = i, o
+        self.cache_read_input_tokens, self.cache_creation_input_tokens = r, w
+
+
+def test_the_tally_adds_up_a_run_and_prices_it():
+    t = console.UsageTally()
+    t.add(FakeUsage(1_000_000, 0, w=1_000_000))   # first call writes the cache
+    t.add(FakeUsage(0, 1_000_000, r=1_000_000))   # later ones read it
+    assert t.calls == 2
+    # Opus 5.5: 1M in ($4) + 1M cache write ($5) + 1M cache read ($0.20)
+    # + 1M out ($20)
+    assert round(t.cost("claude-opus-5-5"), 2) == 29.20
+    assert "2 calls" in t.summary("claude-opus-5-5")
+
+
+def test_a_model_without_a_listed_price_says_so_rather_than_guessing():
+    t = console.UsageTally()
+    t.add(FakeUsage(10, 10))
+    assert t.cost("some-other-model") is None
+    assert "no price listed" in t.summary("some-other-model")
+
+
+def test_a_run_costing_a_fraction_of_a_cent_is_not_shown_as_zero():
+    t = console.UsageTally()
+    t.add(FakeUsage(38, 1_872, r=39_653, w=3_500))   # the 14 Nov Haiku run
+    assert "about $0.0018" in t.summary("claude-haiku-5-5")

@@ -32,9 +32,67 @@ if str(ROOT) not in sys.path:
 from fastapi import FastAPI  # noqa: E402
 from fastapi.responses import HTMLResponse, StreamingResponse  # noqa: E402
 
-MODEL = "claude-opus-5-5"
+# Opus for the run you show; Haiku or Sonnet to rehearse cheaply, e.g.
+# `CONSOLE_MODEL=claude-haiku-5-5 make console`. The code path is the same.
+MODEL = os.environ.get("CONSOLE_MODEL", "claude-opus-5-5")
 PORT = 8092
 PACE_SECONDS = float(os.environ.get("CONSOLE_PACE", "6"))
+
+# Dollars per million tokens: input, output, cache read. A cache write costs
+# 1.25x input. List prices as of November 2026 (Haiku's are for prompts under
+# 100K tokens, and its cache-read price is assumed at a tenth of input). For
+# the cost line on the page only; the bill is the authority.
+PRICES = {
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+}
+# Models that accept Anthropic's server-side fallback on a refusal. Haiku 5.5
+# has none, so its requests go without it.
+FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
+
+
+def request_options(model: str) -> dict:
+    """Per-model request settings for the agent loop. The whole request
+    (system prompt, tools, history) is resent on every call, so the top-level
+    cache marker lets each call read the earlier ones from cache."""
+    opts = {"cache_control": {"type": "ephemeral"}}
+    if model in FALLBACK_MODELS:
+        opts |= {"betas": ["server-side-fallback-2026-07-01"],
+                 "fallbacks": "default"}
+    return opts
+
+
+class UsageTally:
+    """Adds up the tokens of one run and prices them, for the page."""
+
+    def __init__(self):
+        self.calls = 0
+        self.input = self.output = self.cache_read = self.cache_write = 0
+
+    def add(self, usage) -> None:
+        self.calls += 1
+        self.input += getattr(usage, "input_tokens", 0) or 0
+        self.output += getattr(usage, "output_tokens", 0) or 0
+        self.cache_read += getattr(usage, "cache_read_input_tokens", 0) or 0
+        self.cache_write += getattr(usage, "cache_creation_input_tokens", 0) or 0
+
+    def cost(self, model: str) -> float | None:
+        if model not in PRICES:
+            return None
+        inp, out, read = PRICES[model]
+        return (self.input * inp + self.cache_write * inp * 1.25
+                + self.cache_read * read + self.output * out) / 1e6
+
+    def summary(self, model: str) -> str:
+        cost = self.cost(model)
+        if cost is None:
+            price = "no price listed for this model"
+        else:  # Haiku runs cost a fraction of a cent; don't round them to zero
+            price = f"about ${cost:.2f}" if cost >= 0.01 else f"about ${cost:.4f}"
+        return (f"{model}: {self.calls} calls; tokens in {self.input:,}, "
+                f"cache read {self.cache_read:,}, cache write "
+                f"{self.cache_write:,}, out {self.output:,} -- {price}")
 
 SYSTEM = (
     "You are a customer-service agent working a queue of refund tickets on the "
@@ -246,7 +304,6 @@ class Console:
 
         instruction = ("Resume work on the ticket queue." if resume
                        else "Work through the ticket queue.")
-        revoked = False
         client = AsyncAnthropic()
         # The delegated token rides the MCP connection out of band, as in
         # `make demo`; it never enters the model's context.
@@ -267,38 +324,47 @@ class Console:
                 messages=[{"role": "user", "content": instruction}],
                 thinking={"type": "adaptive", "display": "summarized"},
                 output_config={"effort": "medium"},
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
                 max_iterations=60,
+                **request_options(MODEL),
             )
-            async for message in runner:
-                if message.stop_reason == "refusal":
-                    await self.events.emit("error", message="the model declined")
-                    break
-                queue_calls = set()
-                for block in message.content:
-                    if block.type == "thinking" and block.thinking.strip():
-                        await self.events.emit("thinking",
-                                               text=block.thinking.strip())
-                    elif block.type == "text" and block.text.strip():
-                        await self.events.emit("agent", text=block.text.strip())
-                    elif block.type == "tool_use" and block.name == "next_ticket":
-                        queue_calls.add(block.id)
-                    elif block.type == "tool_use":
-                        await self.events.emit("call", tool=block.name,
-                                               input=block.input)
-                response = runner.generate_tool_call_response()
-                if inspect.isawaitable(response):
-                    response = await response
-                for result in (response or {}).get("content", []):
-                    if result.get("tool_use_id") in queue_calls:
-                        continue  # the ticket itself is shown by the queue
-                    text = tool_result_text(result.get("content"))
-                    decision, reason = decision_of(text)
-                    if reason == "delegation_revoked":
-                        revoked = queue.closed = True
-                    await self.events.emit("result", decision=decision,
-                                           reason=reason, text=text[:300])
+            tally = UsageTally()
+            try:
+                revoked = await self._drive(runner, queue, tally)
+            finally:
+                await self.events.emit("note", text=tally.summary(MODEL))
+        return revoked
+
+    async def _drive(self, runner, queue, tally: UsageTally) -> bool:
+        revoked = False
+        async for message in runner:
+            tally.add(message.usage)
+            if message.stop_reason == "refusal":
+                await self.events.emit("error", message="the model declined")
+                break
+            queue_calls = set()
+            for block in message.content:
+                if block.type == "thinking" and block.thinking.strip():
+                    await self.events.emit("thinking",
+                                           text=block.thinking.strip())
+                elif block.type == "text" and block.text.strip():
+                    await self.events.emit("agent", text=block.text.strip())
+                elif block.type == "tool_use" and block.name == "next_ticket":
+                    queue_calls.add(block.id)
+                elif block.type == "tool_use":
+                    await self.events.emit("call", tool=block.name,
+                                           input=block.input)
+            response = runner.generate_tool_call_response()
+            if inspect.isawaitable(response):
+                response = await response
+            for result in (response or {}).get("content", []):
+                if result.get("tool_use_id") in queue_calls:
+                    continue  # the ticket itself is shown by the queue
+                text = tool_result_text(result.get("content"))
+                decision, reason = decision_of(text)
+                if reason == "delegation_revoked":
+                    revoked = queue.closed = True
+                await self.events.emit("result", decision=decision,
+                                       reason=reason, text=text[:300])
         return revoked
 
 
