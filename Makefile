@@ -1,13 +1,21 @@
-.PHONY: up bootstrap token test down surface walkthrough try-refund console
+.PHONY: lock up bootstrap token test down surface walkthrough try-refund console
 
 VENV = .venv/bin
 
 up:
 	docker compose up -d
 
+# Regenerate requirements.txt from requirements.in: every package pinned, with
+# hashes, and nothing published in the last 7 days (most malicious releases are
+# caught and pulled within days). Needs uv.
+lock:
+	uv pip compile requirements.in --universal --python-version 3.11 \
+	  --generate-hashes -o requirements.txt --exclude-newer \
+	  "$$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) - d.timedelta(days=7)).strftime("%Y-%m-%dT00:00:00Z"))')"
+
 $(VENV)/python:
 	python3 -m venv .venv
-	$(VENV)/pip install -q -r requirements.txt
+	$(VENV)/pip install -q --require-hashes -r requirements.txt
 
 bootstrap: up $(VENV)/python
 	$(VENV)/python bootstrap/bootstrap.py

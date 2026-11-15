@@ -1,6 +1,9 @@
+# Images are pinned by digest (the tag is kept for reading): a tag can be moved
+# to a different build, a digest cannot. To update one, pull the new tag and
+# take its digest from `docker buildx imagetools inspect <image:tag>`.
 services:
   keycloak:
-    image: quay.io/keycloak/keycloak:26.3
+    image: quay.io/keycloak/keycloak:26.3@sha256:357829ec7c4693397533035092ad13b0644bcc95ded311f33a3738c4d9e9bdba
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -14,7 +17,7 @@ services:
   # store, and every check then fails. Postgres keeps it across restarts;
   # `make down` (-v) still wipes it.
   openfga-db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f377d590e5474681d4d7838635031a2b50647923b7abfa803ce9b5ff35d5c663
     environment:
       POSTGRES_USER: openfga
       POSTGRES_PASSWORD: openfga
@@ -28,7 +31,7 @@ services:
       retries: 30
 
   openfga-migrate:
-    image: openfga/openfga:v1.8.13
+    image: openfga/openfga:v1.8.13@sha256:7cf959e338a32ba8be75e3d99fc2fb7de5697e5170b8d637ef7bb756fe4ade88
     command: ["migrate"]
     environment: &openfga-datastore
       OPENFGA_DATASTORE_ENGINE: postgres
@@ -38,7 +41,7 @@ services:
         condition: service_healthy
 
   openfga:
-    image: openfga/openfga:v1.8.13
+    image: openfga/openfga:v1.8.13@sha256:7cf959e338a32ba8be75e3d99fc2fb7de5697e5170b8d637ef7bb756fe4ade88
     command: ["run", "--check-query-cache-enabled=false"]
     environment: *openfga-datastore
     ports:
