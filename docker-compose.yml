@@ -3,7 +3,7 @@
 # take its digest from `docker buildx imagetools inspect <image:tag>`.
 services:
   keycloak:
-    image: quay.io/keycloak/keycloak:26.3@sha256:357829ec7c4693397533035092ad13b0644bcc95ded311f33a3738c4d9e9bdba
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:c68e286cacd87b942ac1939a0a1481461109d6acd3a57dc496969a319a76bbf0
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -31,7 +31,7 @@ services:
       retries: 30
 
   openfga-migrate:
-    image: openfga/openfga:v1.8.13@sha256:7cf959e338a32ba8be75e3d99fc2fb7de5697e5170b8d637ef7bb756fe4ade88
+    image: openfga/openfga:v1.22.1@sha256:b852071314f1fda1194d341a6ebac0a4f619b3cd87a6626d2ccc7048af4ec671
     command: ["migrate"]
     environment: &openfga-datastore
       OPENFGA_DATASTORE_ENGINE: postgres
@@ -41,7 +41,7 @@ services:
         condition: service_healthy
 
   openfga:
-    image: openfga/openfga:v1.8.13@sha256:7cf959e338a32ba8be75e3d99fc2fb7de5697e5170b8d637ef7bb756fe4ade88
+    image: openfga/openfga:v1.22.1@sha256:b852071314f1fda1194d341a6ebac0a4f619b3cd87a6626d2ccc7048af4ec671
     command: ["run", "--check-query-cache-enabled=false"]
     environment: *openfga-datastore
     ports:
