@@ -24,9 +24,19 @@ ships virtual cards agents purchase with under real-time spend controls;
 machine-to-machine rails close the loop with no human in the action path at all.
 But every one of those schemes is single-principal — one cardholder, one account
 owner, one sponsor, one tenant administrator granting consent — and the limits
-are per-agent, never per-approver. *Several people agreeing on the ceiling, and
-on raising it,* is the part nobody has shipped. That is the part this builds,
-and the rest is the substrate it needs in order to be more than a workflow.
+are per-agent, never per-approver.
+
+Warrant addresses multi-party authorization at the level of standing delegated
+authority rather than approval of individual actions. Several people must agree
+to establish or expand an agent's authority, and any one of them it still
+depends on can end it. That is the part this builds, and the rest is the
+substrate it needs in order to be more than a workflow.
+
+Related work includes
+[EP-QUORUM](https://datatracker.ietf.org/doc/draft-schrock-ep-quorum/), an
+individual Internet-Draft specifying quorum approval for high-risk agent
+actions. The distinction here is between approving a particular action and
+establishing the bounds within which an agent may act without further approval.
 
 ## The demo
 
