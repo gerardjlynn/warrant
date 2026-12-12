@@ -98,6 +98,7 @@ def validate_request(request: dict) -> None:
     outside = set(request["veto"]) - grantors
     if outside:
         raise RegisterRejected("veto_outside_grantors", grantors=sorted(outside))
+    validate_condition(request["condition"])
     named = condition_grantors(request["condition"])
     outside = named - grantors
     if outside:
@@ -112,6 +113,41 @@ def revision_hash(request: dict) -> str:
 
 # ---------------- the condition evaluator ----------------
 
+GROUP_OPS = ("all_of", "any_of", "threshold")
+
+
+def validate_condition(condition) -> None:
+    """A condition has to name somebody and ask for at least one approval.
+
+    Without this, `all_of` over an empty list and `threshold` with n = 0 are
+    satisfied by nobody at all, so a grant would be effective the moment it was
+    proposed; and a `threshold` with no n breaks every later evaluation. A
+    threshold above the number of people named can never be met, so it is
+    refused too rather than left pending for ever."""
+    def bad(why):
+        return RegisterRejected("malformed_condition", why=why)
+
+    if not isinstance(condition, dict):
+        raise bad("not_an_object")
+    op = condition.get("op")
+    if op == "named":
+        grantor = condition.get("grantor")
+        if not isinstance(grantor, str) or not grantor.strip():
+            raise bad("no_grantor")
+        return
+    if op not in GROUP_OPS:
+        raise RegisterRejected("unknown_condition_op", op=op)
+    named = condition.get("grantors")
+    if (not isinstance(named, list) or not named
+            or not all(isinstance(g, str) and g.strip() for g in named)):
+        raise bad("no_grantors")
+    if op == "threshold":
+        n = condition.get("n")
+        if (isinstance(n, bool) or not isinstance(n, int)
+                or not 1 <= n <= len(set(named))):
+            raise bad("threshold_out_of_range")
+
+
 def condition_grantors(condition: dict) -> set[str]:
     op = condition.get("op")
     if op == "named":
@@ -124,7 +160,16 @@ def condition_grantors(condition: dict) -> set[str]:
 def evaluate(condition: dict, approvers: set[str]) -> bool:
     """Does this set of approvals satisfy the condition? The form means what it
     says: a refusal is not an approval, and that is the whole of its effect here.
-    Absolute veto is applied by compute_state, from the declared veto list."""
+    Absolute veto is applied by compute_state, from the declared veto list.
+
+    A malformed condition is never satisfied. Proposal and revision refuse one
+    (validate_condition), so this is the second line: whatever reaches the
+    evaluator, the answer without an approval is no, and it is an answer rather
+    than an error, because every tool call evaluates every open grant."""
+    try:
+        validate_condition(condition)
+    except RegisterRejected:
+        return False
     op = condition["op"]
     if op == "named":
         return condition["grantor"] in approvers
@@ -133,9 +178,7 @@ def evaluate(condition: dict, approvers: set[str]) -> bool:
         return named <= approvers
     if op == "any_of":
         return bool(named & approvers)
-    if op == "threshold":
-        return len(named & approvers) >= condition["n"]
-    raise RegisterRejected("unknown_condition_op", op=op)
+    return len(named & approvers) >= condition["n"]  # threshold
 
 
 # ---------------- standing acts, and the three cases ----------------
@@ -607,7 +650,8 @@ class Register:
         return state
 
     def reconcile(self) -> dict:
-        """Startup reconciliation, both ways. The delete direction covers a crash
+        """Reconciliation, both ways. Run by `make bootstrap`; the server does
+        not run it at startup. The delete direction covers a crash
         during revocation; the write direction covers a crash between the act
         landing and the tuple write, which would otherwise leave a grant
         permanently effective in the log and dead in OpenFGA, safe but

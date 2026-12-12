@@ -418,8 +418,10 @@ very next call dies" is a number in the log rather than a sentence here.
 Two items from the OWASP Agentic Top 10 shape the design. *Excessive agency*:
 the agent's authority is externally bounded — scopes name the two operations
 it can attempt, the PDP enforces the account relationship and the refund cap
-per call, and the grant is revocable independently of the token, so the blast
-radius of a misbehaving agent is capped by policy, not by prompt. *Identity
+per call, and the grant is revocable independently of the token, so what a
+misbehaving agent can do in one call is bounded by policy, not by prompt. The
+cap is per call: nothing adds refunds up across calls, so the total is bounded
+only by each order's amount (see Known limits). *Identity
 spoofing*: the agent cannot claim to be the rep (top-level `sub` stays the
 human; the actor rides in `act`), and it cannot claim to be a different agent
 (`act.sub` must equal the authenticated client's `azp`). The audit log makes
@@ -434,6 +436,34 @@ are authenticated over an audience and a client the agent never holds, and a
 token carrying an `act` claim is refused at the register outright. The closest
 thing to a confused deputy here would be replaying the rep login that feeds
 token exchange, and that login is good for neither.
+
+## Known limits
+
+Found by a cold review on 12 December 2026 (a reader given the code and none of
+the reasoning). The first is fixed; the rest are stated here rather than built,
+because this is a demo that runs on one machine.
+
+- **Fixed:** a condition that named nobody, or asked for zero approvals, was
+  satisfied the moment it was proposed. Proposal and revision now refuse it,
+  and the evaluator reads any malformed condition as unsatisfied.
+- **The call-time check reads a copy.** "Checked on every call" means the PDP
+  checks a tuple that the register writes when a grant becomes effective and
+  deletes when it stops. The register's log is the record; the tuple is its
+  copy. If the delete fails after a withdrawal is logged, the tuple stays until
+  the next act on that grant or the next `make bootstrap`, which reconciles the
+  two. The server does not reconcile at startup, and nothing retries.
+- **The refund cap is per call.** There is no running total per grant, per day
+  or per ticket.
+- **No locking.** The register and the demo order store assume one request at a
+  time. Two refunds at the same instant can pass the same check, and two acts
+  on one grant can interleave.
+- **A second open grant with the same terms blocks the first.** Any proposer on
+  an account can cause `ambiguous_delegation` for a principal until one of the
+  two is closed.
+- **Reading a grant is not limited to its parties.** Any signed-in grantor can
+  read any grant's terms and history.
+- **The tests stub the PDP.** No test runs against OpenFGA, so the model and its
+  refund-cap condition are exercised only by the walkthrough.
 
 ## Future work
 
@@ -458,10 +488,9 @@ at grant creation, so a grantor leaving is a substitution rather than a
 cancel-and-redo · grantor-signed acts, so an approval is evidence rather than
 testimony and survives a realm administrator resetting a password ·
 hash-chained audit log — the same instinct, and they belong together; until
-both, the logs are append-only by convention, not tamper-evident · refund
-idempotency keys · the rest of the token-level security invariants —
-duplicate refund is still owed; wrong audience, missing `act`, `act.sub != azp`,
-a chained `act`, and a revoked delegation are covered · order-state and remaining-refundable-amount rules ·
+both, the logs are append-only by convention, not tamper-evident · a cumulative
+refund limit, and locking in the register and the order store (see Known
+limits) · reconciliation at server startup ·
 RFC 9728 MCP discovery metadata · DPoP sender-constrained tokens.
 
 ## License
