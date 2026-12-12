@@ -473,3 +473,70 @@ def test_one_tuple_already_present_does_not_suppress_the_others(monkeypatch):
     assert ("delegation:dlg-9", "refund_grant") in written
     # and the one that was already there is the only one not re-applied
     assert ("user:rep-alice", "principal") not in written
+
+
+# ---------------- a condition somebody has to satisfy ----------------
+#
+# From the cold review of 12 December 2026: a condition that names nobody, or
+# asks for no approvals, was satisfied the moment it was proposed.
+
+EMPTY_OR_MALFORMED = [
+    {"op": "all_of", "grantors": []},
+    {"op": "any_of", "grantors": []},
+    {"op": "threshold", "grantors": [], "n": 0},
+    {"op": "threshold", "grantors": [ALICE, BOB], "n": 0},
+    {"op": "threshold", "grantors": [ALICE, BOB], "n": -1},
+    {"op": "threshold", "grantors": [ALICE, BOB]},
+    {"op": "threshold", "grantors": [ALICE, BOB], "n": "1"},
+    {"op": "threshold", "grantors": [ALICE, BOB], "n": True},
+    {"op": "threshold", "grantors": [ALICE, BOB], "n": 3},
+    {"op": "threshold", "grantors": [ALICE, ALICE], "n": 2},
+    {"op": "all_of", "grantors": ALICE},
+    {"op": "all_of", "grantors": [ALICE, 7]},
+    {"op": "all_of"},
+    {"op": "named"},
+    {"op": "named", "grantor": ""},
+    {},
+    "all_of",
+]
+
+
+@pytest.mark.parametrize("condition", EMPTY_OR_MALFORMED, ids=repr)
+def test_a_condition_nobody_has_to_satisfy_is_refused_at_proposal(reg, condition):
+    with pytest.raises(RegisterRejected):
+        propose(reg, condition)
+    assert not reg.tuples.active
+    assert "dlg-124" not in reg.grants()
+
+
+@pytest.mark.parametrize("condition", EMPTY_OR_MALFORMED, ids=repr)
+def test_a_refused_proposal_leaves_the_register_working(reg, condition):
+    rev = propose(reg, {"op": "all_of", "grantors": [ALICE, BOB]}, grant_id="dlg-good")
+    with pytest.raises(RegisterRejected):
+        propose(reg, condition)
+    # Every tool call replays every grant; one bad proposal must not stop that.
+    assert reg.applicable(ALICE, "warrant-agent", "acme", "refunds:issue") == ["dlg-good"]
+    assert approve(reg, ALICE, rev, gid="dlg-good") == PENDING
+
+
+def test_a_revision_cannot_empty_the_condition(reg):
+    rev = propose(reg, {"op": "all_of", "grantors": [ALICE, BOB]})
+    for condition in ({"op": "all_of", "grantors": []},
+                      {"op": "threshold", "grantors": [ALICE, BOB], "n": 0}):
+        with pytest.raises(RegisterRejected):
+            reg.revise("dlg-124", by=ALICE, condition=condition)
+    assert reg.grant("dlg-124")["revision"] == rev
+    assert reg.state("dlg-124") == PENDING
+    assert not reg.tuples.active
+
+
+@pytest.mark.parametrize("condition", EMPTY_OR_MALFORMED, ids=repr)
+def test_the_evaluator_never_reads_a_malformed_condition_as_agreement(condition):
+    """A second line behind the check at proposal: a condition already in a log,
+    or one that reaches the evaluator some other way, is unsatisfied, not an
+    error and not a yes."""
+    assert register.evaluate(condition, set()) is False
+    assert register.evaluate(condition, {ALICE, BOB, CAROL}) is False
+    grant = {"revision": "rev_x", "acts": [],
+             "request": {"condition": condition, "grantors": [ALICE, BOB], "veto": []}}
+    assert register.compute_state(grant) != EFFECTIVE
