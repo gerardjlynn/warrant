@@ -17,20 +17,37 @@ delegated token with an `act` claim, per-call authorization by a single policy
 engine, an audit log, and a kill switch that ends authority while the agent's
 JWT is still cryptographically valid — and proves all three at once.
 
-**Why the multi-party part is the point.** An agent holding delegated authority
-is no longer the hard problem. Microsoft Entra Agent ID reached general
-availability in May 2026 with a named autonomous, non-OBO pattern; Stripe
-ships virtual cards agents purchase with under real-time spend controls;
-machine-to-machine rails close the loop with no human in the action path at all.
-But every one of those schemes is single-principal — one cardholder, one account
-owner, one sponsor, one tenant administrator granting consent — and the limits
-are per-agent, never per-approver.
+**Why a group, not just more approvers.** Giving one organisation's agent
+delegated authority is now ordinary. Microsoft Entra Agent ID gives agents
+their own identities, with sponsors who can switch them off and access packages
+that route a grant through up to three approval stages. Stripe issues agents
+cards with spending limits. Inside one company that covers most of what's
+needed: someone is in charge, an approval workflow runs before access is
+granted, and limits sit on the agent.
 
-Warrant addresses multi-party authorization at the level of standing delegated
-authority rather than approval of individual actions. Several people must agree
-to establish or expand an agent's authority, and any one of them it still
-depends on can end it. That is the part this builds, and the rest is the
-substrate it needs in order to be more than a workflow.
+Warrant is about the case those systems assume away: an agent that acts for a
+group with no one in charge of all of it. Examples are two firms on a joint
+project, a client and a consultant, a partnership or a household. There is no
+tenant administrator to grant consent. Authority has to come from the people
+themselves, and it is only as good as their continuing agreement. That changes
+what a grant has to be:
+
+- **Who must agree is part of the grant.** The condition (all of these people,
+  any two of three, with or without a veto) is written into the grant and
+  checked on every call. It isn't a workflow that ran once before the grant
+  existed.
+- **Agreement is not a one-time event.** Each grant records whose agreement it
+  rests on. If one of them withdraws, the authority that depended on them ends
+  at once, even while the agent's token is still cryptographically valid.
+  Whatever didn't depend on them stands.
+- **Nothing counts but an act of agreement.** Pending is a real state. Silence
+  is not consent, and no timer turns waiting into a yes.
+- **A changed request is a new request.** If the terms change while someone is
+  reviewing them, their approval doesn't carry over to terms they never saw.
+
+An approval workflow answers "did the right people sign off before access was
+granted?" Warrant answers "does this authority still have the agreement it was
+issued under, at the moment of this call?"
 
 Related work includes
 [EP-QUORUM](https://datatracker.ietf.org/doc/draft-schrock-ep-quorum/), an
