@@ -17,7 +17,8 @@ services:
   # store, and every check then fails. Postgres keeps it across restarts;
   # `make down` (-v) still wipes it.
   openfga-db:
-    image: postgres:16-alpine@sha256:f377d590e5474681d4d7838635031a2b50647923b7abfa803ce9b5ff35d5c663
+    build: ./docker/postgres
+    image: warrant-postgres:local
     environment:
       POSTGRES_USER: openfga
       POSTGRES_PASSWORD: openfga
