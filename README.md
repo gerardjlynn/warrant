@@ -355,6 +355,10 @@ make token        # decode the delegated token and run 9 checks against it
 make audit-report # replay the audit log: decisions, scope sprawl, kill-switch proof
 make bench        # authz latency percentiles (never executes refunds)
 
+make console      # the agent console on :8092: six support tickets the agent
+                  # works through in the browser. The easiest place to start;
+                  # open the grant on :8090/surface beside it and withdraw
+                  # approval mid-run to see the same token go from allowed to denied
 make surface      # the authoring surface on :8090 — sign in as rep-alice/alice
                   # or rep-bob/bob, read a grant, answer it
 make walkthrough  # put the grant in the state worth looking at (needs two
