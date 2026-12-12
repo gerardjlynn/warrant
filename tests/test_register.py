@@ -496,6 +496,10 @@ EMPTY_OR_MALFORMED = [
     {"op": "all_of"},
     {"op": "named"},
     {"op": "named", "grantor": ""},
+    {"op": "named", "grantor": " "},
+    {"op": "named", "grantor": 7},
+    {"op": "any_of", "grantors": [ALICE, " "]},
+    {"op": "bogus", "grantors": [ALICE]},
     {},
     "all_of",
 ]
@@ -540,3 +544,24 @@ def test_the_evaluator_never_reads_a_malformed_condition_as_agreement(condition)
     grant = {"revision": "rev_x", "acts": [],
              "request": {"condition": condition, "grantors": [ALICE, BOB], "veto": []}}
     assert register.compute_state(grant) != EFFECTIVE
+
+
+@pytest.mark.parametrize("condition", [
+    {"op": "all_of", "grantors": []},
+    {"op": "threshold", "grantors": [ALICE, BOB], "n": 0},
+    {"op": "threshold", "grantors": [ALICE, BOB]},
+], ids=repr)
+def test_a_malformed_condition_already_in_the_log_is_not_effective(reg, monkeypatch, condition):
+    """A log written before the check existed may hold one. Replayed, it
+    authorizes nothing and does not stop the other grants being resolved."""
+    good = propose(reg, {"op": "named", "grantor": ALICE}, grantors=(ALICE,),
+                   principal=(ALICE,), grant_id="dlg-good")
+    approve(reg, ALICE, good, gid="dlg-good")
+    with monkeypatch.context() as m:
+        m.setattr(register, "validate_request", lambda request: None)
+        propose(reg, condition, principal=(BOB,), grant_id="dlg-old")
+    replayed = Register(log_path=reg.log_path, tuples=reg.tuples)
+    assert replayed.state("dlg-old") != EFFECTIVE
+    assert ("dlg-old", "acme") not in reg.tuples.active
+    assert replayed.applicable(ALICE, "warrant-agent", "acme", "refunds:issue") == ["dlg-good"]
+    assert replayed.state("dlg-good") == EFFECTIVE

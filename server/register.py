@@ -132,14 +132,14 @@ def validate_condition(condition) -> None:
     op = condition.get("op")
     if op == "named":
         grantor = condition.get("grantor")
-        if not isinstance(grantor, str) or not grantor:
+        if not isinstance(grantor, str) or not grantor.strip():
             raise bad("no_grantor")
         return
     if op not in GROUP_OPS:
         raise RegisterRejected("unknown_condition_op", op=op)
     named = condition.get("grantors")
     if (not isinstance(named, list) or not named
-            or not all(isinstance(g, str) and g for g in named)):
+            or not all(isinstance(g, str) and g.strip() for g in named)):
         raise bad("no_grantors")
     if op == "threshold":
         n = condition.get("n")
@@ -178,9 +178,7 @@ def evaluate(condition: dict, approvers: set[str]) -> bool:
         return named <= approvers
     if op == "any_of":
         return bool(named & approvers)
-    if op == "threshold":
-        return len(named & approvers) >= condition["n"]
-    raise RegisterRejected("unknown_condition_op", op=op)
+    return len(named & approvers) >= condition["n"]  # threshold
 
 
 # ---------------- standing acts, and the three cases ----------------
