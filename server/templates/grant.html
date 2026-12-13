@@ -77,7 +77,7 @@
   <tr>
     <td class="mono">{{ d.action }}</td>
     <td class="{{ 'allow' if d.decision == 'allow' else 'deny' }}">{{ d.reason }}</td>
-    <td>{{ d.state }}</td>
+    <td>{{ d.state }}{% if d.why %}: {{ d.why }}{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
@@ -118,7 +118,8 @@ make such a call — it holds your token, never the agent's.</p>
     const rows = v.decisions.map(d => {
       const tr = document.createElement('tr');
       for (const [text, cls] of [[d.action, 'mono'],
-          [d.reason, d.decision === 'allow' ? 'allow' : 'deny'], [d.state, '']]) {
+          [d.reason, d.decision === 'allow' ? 'allow' : 'deny'],
+          [d.why ? d.state + ': ' + d.why : d.state, '']]) {
         const td = document.createElement('td');
         td.textContent = text; if (cls) td.className = cls; tr.append(td);
       }

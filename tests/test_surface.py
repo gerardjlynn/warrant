@@ -349,3 +349,126 @@ def test_a_hold_reaches_the_people_who_granted_the_authority(app, tmp_path,
     assert "T-105" in page and "check the card statement" in page
     r = client.get("/surface/grants/dlg-1/decisions")
     assert r.json()["holds"] == 1
+
+
+# ---------------- with the stack down ----------------
+
+def test_sign_in_with_keycloak_down_says_what_to_run(app, monkeypatch):
+    """The sign-in link is a redirect to Keycloak. With Keycloak down the
+    browser would land on its own connection error, with no way to know that
+    `make bootstrap` is the answer."""
+    import requests as rq
+    client, _ = app
+
+    def down(*a, **k):
+        raise rq.ConnectionError("refused")
+
+    monkeypatch.setattr(surface.requests, "get", down)
+    r = client.get("/surface/login", follow_redirects=False)
+    assert r.status_code == 503
+    assert "make bootstrap" in r.text
+    assert not surface.PENDING_LOGINS
+
+
+def test_sign_in_with_keycloak_up_still_redirects_there(app, monkeypatch):
+    client, _ = app
+    monkeypatch.setattr(surface.requests, "get", lambda *a, **k: None)
+    r = client.get("/surface/login", follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"].startswith(surface.AUTHORIZE + "?")
+
+
+# ---------------- why a call was denied ----------------
+
+def denied_call(tmp_path, monkeypatch, state):
+    import json
+    log = tmp_path / "audit.log.jsonl"
+    log.write_text(json.dumps({
+        "ts": round(time.time(), 3), "delegation_id": "dlg-1",
+        "action": "issue_refund",
+        "decision": "deny", "reason": "delegation_revoked",
+        "grant_state_at_decision": state,
+        "policy_checks": {"delegation_active": False}}) + "\n")
+    monkeypatch.setattr(surface, "AUDIT_LOG", log)
+
+
+def effective_grant(reg):
+    rev = propose(reg, {"op": "all_of", "grantors": [ALICE, BOB]},
+                  grant_id="dlg-1")
+    reg.act("dlg-1", ALICE, "approve", rev)
+    reg.act("dlg-1", BOB, "approve", rev)
+    return rev
+
+
+def test_a_denial_after_a_withdrawal_says_who_withdrew(app, tmp_path, monkeypatch):
+    """`delegation_revoked` beside `pending` left the reader to work out
+    whether someone took approval back or the terms were still waiting."""
+    client, reg = app
+    rev = effective_grant(reg)
+    reg.act("dlg-1", BOB, "withdraw", rev)
+    denied_call(tmp_path, monkeypatch, PENDING)
+    page = sign_in(client, ALICE).get("/surface/grants/dlg-1").text
+    assert f"{BOB} withdrew approval" in page
+    rows = client.get("/surface/grants/dlg-1/decisions").json()["decisions"]
+    assert rows[0]["why"] == f"{BOB} withdrew approval"
+
+
+def test_a_denial_after_a_revision_says_the_new_terms_are_waiting(
+        app, tmp_path, monkeypatch):
+    client, reg = app
+    effective_grant(reg)
+    reg.revise("dlg-1", ALICE, call_time_conditions={"max_refund_cents": 100})
+    denied_call(tmp_path, monkeypatch, PENDING)
+    page = sign_in(client, ALICE).get("/surface/grants/dlg-1").text
+    assert f"{ALICE} changed the terms" in page
+    assert "withdrew" not in page
+
+
+def test_a_denial_before_anyone_approved_says_so(app, tmp_path, monkeypatch):
+    client, reg = app
+    propose(reg, {"op": "all_of", "grantors": [ALICE, BOB]}, grant_id="dlg-1")
+    denied_call(tmp_path, monkeypatch, PENDING)
+    page = sign_in(client, ALICE).get("/surface/grants/dlg-1").text
+    assert "never approved in full" in page
+
+
+def test_the_reason_is_the_one_that_held_when_the_call_was_made(
+        app, tmp_path, monkeypatch):
+    """A call denied after a withdrawal keeps saying so once the grant has
+    been approved again and then revised: the row is history."""
+    client, reg = app
+    rev = effective_grant(reg)
+    reg.act("dlg-1", BOB, "withdraw", rev)
+    denied_call(tmp_path, monkeypatch, PENDING)
+    time.sleep(0.01)
+    reg.act("dlg-1", BOB, "approve", rev)
+    time.sleep(0.01)
+    reg.revise("dlg-1", ALICE, call_time_conditions={"max_refund_cents": 100})
+    rows = sign_in(client, ALICE).get(
+        "/surface/grants/dlg-1/decisions").json()["decisions"]
+    assert rows[0]["why"] == f"{BOB} withdrew approval"
+
+
+def test_an_allowed_call_needs_no_explanation(app, tmp_path, monkeypatch):
+    import json
+    client, reg = app
+    effective_grant(reg)
+    log = tmp_path / "audit.log.jsonl"
+    log.write_text(json.dumps({
+        "ts": time.time(), "delegation_id": "dlg-1", "action": "get_order",
+        "decision": "allow", "reason": "assigned_rep_with_active_delegation",
+        "grant_state_at_decision": EFFECTIVE,
+        "policy_checks": {"delegation_active": True}}) + "\n")
+    monkeypatch.setattr(surface, "AUDIT_LOG", log)
+    rows = sign_in(client, ALICE).get(
+        "/surface/grants/dlg-1/decisions").json()["decisions"]
+    assert rows[0]["why"] is None
+
+
+def test_a_sign_in_that_does_not_complete_gets_a_page_not_an_error(app):
+    """The message pages were built without the request and failed to render:
+    an abandoned sign-in answered 500."""
+    client, _ = app
+    r = client.get("/surface/callback?code=x&state=unknown")
+    assert r.status_code == 200
+    assert "Sign-in did not complete" in r.text

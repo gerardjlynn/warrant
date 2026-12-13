@@ -565,3 +565,14 @@ def test_a_malformed_condition_already_in_the_log_is_not_effective(reg, monkeypa
     assert ("dlg-old", "acme") not in reg.tuples.active
     assert replayed.applicable(ALICE, "warrant-agent", "acme", "refunds:issue") == ["dlg-good"]
     assert replayed.state("dlg-good") == EFFECTIVE
+
+
+def test_the_cause_of_a_grant_not_being_in_effect_is_read_off_the_log(reg):
+    rev = propose(reg, {"op": "all_of", "grantors": [ALICE, BOB]})
+    assert reg.why_not_effective("dlg-124")["kind"] == "never_effective"
+    approve(reg, ALICE, rev)
+    approve(reg, BOB, rev)
+    assert reg.why_not_effective("dlg-124")["kind"] == "effective"
+    reg.act("dlg-124", ALICE, "refuse", rev)
+    assert reg.why_not_effective("dlg-124") == {"kind": "refuse", "by": ALICE}
+    assert reg.why_not_effective("dlg-124", at=0)["kind"] == "never_effective"

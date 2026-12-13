@@ -130,3 +130,125 @@ def test_a_run_costing_a_fraction_of_a_cent_is_not_shown_as_zero():
     t = console.UsageTally()
     t.add(FakeUsage(38, 1_872, r=39_653, w=3_500))   # the 14 Nov Haiku run
     assert "about $0.0018" in t.summary("claude-haiku-5-5")
+
+
+# ---------------- what a newcomer needs before and after Start ----------------
+
+import requests  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+
+def env_file(tmp_path, text="KC_URL=http://localhost:8080\nDELEGATION_ID=dlg-123-2\n"):
+    path = tmp_path / ".env.generated"
+    path.write_text(text)
+    return path
+
+
+def test_a_stack_that_was_never_bootstrapped_is_named_before_start(tmp_path):
+    problem = console.preflight(tmp_path / "missing", port_open=lambda h, p: True)
+    assert "make bootstrap" in problem
+
+
+def test_a_stack_that_is_down_is_named_before_start(tmp_path):
+    asked = []
+
+    def closed(host, port):
+        asked.append((host, port))
+        return False
+
+    problem = console.preflight(env_file(tmp_path), port_open=closed)
+    assert "make bootstrap" in problem and "Keycloak" in problem
+    assert asked == [("localhost", 8080)]
+    assert console.preflight(env_file(tmp_path),
+                             port_open=lambda h, p: True) is None
+
+
+def test_a_connection_failure_says_what_to_run_not_what_was_raised():
+    raw = requests.ConnectionError(
+        "HTTPConnectionPool(host='localhost', port=8080): Max retries exceeded")
+    said = console.explain(raw)
+    assert "make bootstrap" in said
+    assert "HTTPConnectionPool" not in said
+
+
+def test_a_stale_bootstrap_is_told_apart_from_a_stack_that_is_down():
+    response = requests.Response()
+    response.status_code = 401
+    said = console.explain(requests.HTTPError("401 Client Error",
+                                              response=response))
+    assert "401" in said and "make bootstrap" in said
+
+
+def test_an_error_nobody_anticipated_is_still_shown_as_it_is():
+    assert console.explain(ValueError("odd")) == "ValueError: odd"
+
+
+def failing_console(error):
+    c = console.Console(pace=0)
+
+    async def loop(resume):
+        raise error
+
+    c._agent_loop = loop
+
+    async def scenario():
+        await c.start(resume=False)
+        await c.task
+        return c
+
+    return run(scenario())
+
+
+def test_a_run_that_cannot_reach_the_stack_stops_with_the_remedy():
+    c = failing_console(requests.ConnectionError("refused"))
+    errors = [e["message"] for e in c.events.items if e["kind"] == "error"]
+    assert len(errors) == 1 and "make bootstrap" in errors[0]
+    assert c.status == "stopped"
+
+
+def test_a_tool_server_that_will_not_start_stops_the_run_not_the_console():
+    """run_demo.ensure_server gives up with sys.exit, which is not an
+    Exception: uncaught, it would take the console process down with it."""
+    c = failing_console(SystemExit("could not start MCP tool server on :8091"))
+    errors = [e["message"] for e in c.events.items if e["kind"] == "error"]
+    assert errors == ["could not start MCP tool server on :8091"]
+    assert c.status == "stopped"
+
+
+def test_the_page_says_what_the_agent_may_do_above_what_it_is_doing():
+    page = console.PAGE
+    assert page.index('id="authority"') < page.index('id="log"')
+    assert page.index('id="grant-link"') < page.index('id="log"')
+    assert "$500" in page
+
+
+def test_the_page_is_told_the_seed_grant_and_any_unmet_prerequisite(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(console, "ENV_FILE", env_file(tmp_path))
+    monkeypatch.setattr(console, "_port_open", lambda h, p: False)
+    state = TestClient(console.app).get("/state").json()
+    assert state["grant_url"].endswith("/surface/grants/dlg-123-2")
+    assert "make bootstrap" in state["problem"]
+
+
+def test_without_a_bootstrap_the_grant_link_is_the_grant_list(tmp_path,
+                                                             monkeypatch):
+    monkeypatch.setattr(console, "ENV_FILE", tmp_path / "missing")
+    state = TestClient(console.app).get("/state").json()
+    assert state["grant_url"].endswith("/surface")
+
+
+def test_a_run_that_has_just_stopped_is_looked_at_again(tmp_path, monkeypatch):
+    """The page asks again when it sees the run stop, and that event is sent
+    from inside the task: the task is not yet done when the question arrives."""
+    class StillWindingUp:
+        def done(self):
+            return False
+
+    monkeypatch.setattr(console, "ENV_FILE", env_file(tmp_path))
+    monkeypatch.setattr(console, "_port_open", lambda h, p: False)
+    monkeypatch.setattr(console.console, "task", StillWindingUp())
+    monkeypatch.setattr(console.console, "status", "stopped")
+    assert "make bootstrap" in TestClient(console.app).get("/state").json()["problem"]
+    monkeypatch.setattr(console.console, "status", "running")
+    assert TestClient(console.app).get("/state").json()["problem"] is None
