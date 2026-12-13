@@ -22,8 +22,10 @@ import asyncio
 import inspect
 import json
 import os
+import socket
 import sys
 import traceback
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,6 +34,12 @@ if str(ROOT) not in sys.path:
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.responses import HTMLResponse, StreamingResponse  # noqa: E402
+
+# What `make bootstrap` writes. Read here only to say, before anyone presses
+# Start, whether the stack is there and which grant the page should link to.
+ENV_FILE = ROOT / ".env.generated"
+SURFACE_URL = "http://localhost:8090/surface"
+BOOTSTRAP = "Run `make bootstrap`, then start the queue again."
 
 # Opus for the run you show; Haiku or Sonnet to rehearse cheaply, e.g.
 # `CONSOLE_MODEL=claude-haiku-5-5 make console`. The code path is the same.
@@ -236,6 +244,65 @@ def decision_of(text: str) -> tuple[str, str | None]:
     return "allow", None
 
 
+def _stack_env(env_file: Path | None = None) -> dict | None:
+    env_file = env_file or ENV_FILE
+    if not env_file.exists():
+        return None
+    return dict(line.split("=", 1) for line in env_file.read_text().splitlines()
+                if "=" in line and not line.startswith("#"))
+
+
+def _port_open(host: str, port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex((host, port)) == 0
+
+
+def preflight(env_file: Path | None = None, port_open=None) -> str | None:
+    """What stands between this page and a run, in words a newcomer can act
+    on, or None. Checked when the page loads, so a stack that is down is
+    known before Start rather than found out by it."""
+    env = _stack_env(env_file)
+    if env is None or "KC_URL" not in env:
+        return "The stack has not been set up on this machine. " + BOOTSTRAP
+    url = urllib.parse.urlsplit(env["KC_URL"])
+    if not (port_open or _port_open)(url.hostname, url.port or 80):
+        return (f"Keycloak is not answering at {env['KC_URL']}, so the agent "
+                "cannot get its token: the stack looks down. " + BOOTSTRAP)
+    return None
+
+
+def grant_url() -> str:
+    """The seeded grant's page on the authoring surface. Its id is whatever the
+    last bootstrap wrote (dlg-123, or dlg-123-2 after a walkthrough retired the
+    first); without one, the grant list."""
+    grant_id = (_stack_env() or {}).get("DELEGATION_ID")
+    return f"{SURFACE_URL}/grants/{grant_id}" if grant_id else SURFACE_URL
+
+
+def explain(e: BaseException) -> str:
+    """One line for the page about why a run stopped. The failures a newcomer
+    actually meets -- nothing bootstrapped, the stack down, no Claude sign-in --
+    get the remedy; anything else is shown as it was raised."""
+    import requests
+
+    if isinstance(e, SystemExit):      # ensure_server and server.config
+        return str(e)
+    if isinstance(e, FileNotFoundError) and ".env.generated" in str(e):
+        return "The stack has not been set up on this machine. " + BOOTSTRAP
+    if isinstance(e, requests.ConnectionError):
+        return ("Could not reach Keycloak or the tool server: the stack looks "
+                "down. " + BOOTSTRAP)
+    if isinstance(e, requests.HTTPError):
+        status = getattr(e.response, "status_code", "an error")
+        return (f"Keycloak answered {status} when the agent asked for its "
+                "token, so its registration there is out of date. " + BOOTSTRAP)
+    if type(e).__name__ == "AuthenticationError":
+        return ("The Claude API refused the sign-in. Run `ant auth login`, or "
+                "set ANTHROPIC_API_KEY, and start the queue again.")
+    return f"{type(e).__name__}: {e}"
+
+
 class Console:
     def __init__(self, pace: float = PACE_SECONDS):
         self.events = Events()
@@ -270,13 +337,15 @@ class Console:
             else:
                 await self._set("finished" if not self.queue.remaining
                                 else "stopped")
-        except Exception as e:  # shown on the page, not swallowed
+        # SystemExit too: ensure_server gives up with sys.exit, and left
+        # uncaught in a task that would end the console, not the run.
+        except (Exception, SystemExit) as e:  # shown on the page, not swallowed
             traceback.print_exc()
             # The MCP client runs in a task group, so a failure inside it
             # arrives wrapped; the page should name the one underneath.
             while isinstance(e, BaseExceptionGroup) and len(e.exceptions) == 1:
                 e = e.exceptions[0]
-            await self.events.emit("error", message=f"{type(e).__name__}: {e}")
+            await self.events.emit("error", message=explain(e))
             await self._set("stopped", why="error")
 
     async def _agent_loop(self, resume: bool) -> bool:
@@ -407,7 +476,9 @@ async def resume():
 @app.get("/state")
 def state():
     return {"status": console.status, "running": console.running,
-            "tickets": TICKETS, "remaining": console.queue.remaining}
+            "tickets": TICKETS, "remaining": console.queue.remaining,
+            "grant_url": grant_url(),
+            "problem": None if console.running else preflight()}
 
 
 @app.get("/events")
@@ -460,12 +531,29 @@ PAGE = """<!doctype html>
   .ev.ticket { background:color-mix(in srgb, var(--accent) 7%, var(--bg)); }
   .allow { color:var(--ok); } .deny { color:var(--no); }
   .note { color:var(--dim); font-size:.85rem; }
+  #authority { border:1px solid var(--line); border-radius:.3rem;
+               padding:.7rem 1rem; margin:0 0 1rem; }
+  #authority p { margin:.2rem 0; }
+  #problem { border:1px solid var(--no); color:var(--no); border-radius:.3rem;
+             padding:.5rem 1rem; margin:0 0 1rem; }
 </style>
 <main>
 <h1>Agent console</h1>
 <p class="sub">warrant-agent, acting for rep-alice. Nobody approves its steps:
 it takes tickets from the queue and acts on them until the queue is empty or
 its authority runs out.</p>
+<div id="authority">
+  <p><strong>What it may do</strong> is whatever the grant says at the moment
+  of each call. As seeded: read orders and issue refunds of up to $500 per call
+  on account acme, on rep-alice's behalf, with rep-alice's approval. The terms
+  in force now are on <a id="grant-link"
+  href="http://localhost:8090/surface">the grant's page</a>; this console
+  cannot read them and finds out call by call.</p>
+  <p><strong>What to watch for:</strong> sign in there as rep-alice and
+  withdraw approval while the agent works. Its next call is denied, on the
+  same token it was using a moment before.</p>
+</div>
+<div id="problem" hidden></div>
 <div class="bar">
   <button id="start">Start the queue</button>
   <button id="resume">Resume</button>
@@ -476,9 +564,7 @@ its authority runs out.</p>
 <h2>What the agent is doing</h2>
 <div id="log"></div>
 <p class="note">This console holds the agent's delegated token and nothing
-else: it can call the order tools and cannot reach the grant register. To grant
-or withdraw the authority it runs on, use the authoring surface at
-<a href="http://localhost:8090/surface">localhost:8090/surface</a>. For the
+else: it can call the order tools and cannot reach the grant register. For the
 demo it signs in as rep-alice with her demo password, as <code>make demo</code>
 does.</p>
 </main>
@@ -529,7 +615,7 @@ function handle(ev) {
       setStatus(ev.status, ev.why, ev.remaining);
       // A finished or stopped run has no current ticket: one it was on when
       // authority went is back in `remaining`; any other is done.
-      if (ev.status !== 'running' && ev.status !== 'starting') now = null;
+      if (ev.status !== 'running' && ev.status !== 'starting') { now = null; refresh(); }
       done = new Set(tickets.map(t => t.id)
                      .filter(id => !ev.remaining.includes(id) && id !== now));
       drawTickets();
@@ -568,7 +654,17 @@ document.getElementById('start').onclick = () => {
 };
 document.getElementById('resume').onclick = () => post('/resume');
 
+// An unmet prerequisite (nothing bootstrapped, the stack down) is said before
+// Start and looked at again whenever a run stops, since that is when it changes.
+function showState(s) {
+  document.getElementById('grant-link').href = s.grant_url;
+  const box = document.getElementById('problem');
+  box.textContent = s.problem || ''; box.hidden = !s.problem;
+}
+const refresh = () => fetch('/state').then(r => r.json()).then(showState);
+
 fetch('/state').then(r => r.json()).then(s => {
+  showState(s);
   tickets = s.tickets; drawTickets(); setStatus(s.status, null, s.remaining);
   new EventSource('/events').onmessage = m => handle(JSON.parse(m.data));
 });
