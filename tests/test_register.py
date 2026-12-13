@@ -7,6 +7,7 @@ withdrawal.
 """
 
 import pytest
+import requests
 
 from server import register
 from server.register import (BLOCKED, CLOSED, EFFECTIVE, PENDING, Register,
@@ -576,3 +577,116 @@ def test_the_cause_of_a_grant_not_being_in_effect_is_read_off_the_log(reg):
     reg.act("dlg-124", ALICE, "refuse", rev)
     assert reg.why_not_effective("dlg-124") == {"kind": "refuse", "by": ALICE}
     assert reg.why_not_effective("dlg-124", at=0)["kind"] == "never_effective"
+
+# ---------------- when the policy engine does not answer ----------------
+
+class FlakyTuples(FakeTuples):
+    """OpenFGA failing the next `failures` attempts to move the active tuple."""
+
+    def __init__(self, failures=0):
+        super().__init__()
+        self.failures = failures
+
+    def _maybe_fail(self):
+        if self.failures > 0:
+            self.failures -= 1
+            raise requests.ConnectionError("openfga did not answer")
+
+    def write_active(self, grant_id, request):
+        self._maybe_fail()
+        return super().write_active(grant_id, request)
+
+    def delete_active(self, grant_id, request):
+        self._maybe_fail()
+        return super().delete_active(grant_id, request)
+
+
+def flaky_effective(tmp_path):
+    reg = Register(log_path=tmp_path / "register.log.jsonl",
+                   tuples=FlakyTuples(), retry_delays=(0, 0))
+    rev = propose(reg, {"op": "all_of", "grantors": [ALICE, BOB]})
+    approve(reg, ALICE, rev)
+    approve(reg, BOB, rev)
+    assert reg.tuples.active
+    return reg, rev
+
+
+def types(reg):
+    return [e["type"] for e in reg.entries()]
+
+
+def test_a_delete_that_fails_once_is_tried_again(tmp_path):
+    reg, rev = flaky_effective(tmp_path)
+    reg.tuples.failures = 1
+    assert reg.act("dlg-124", BOB, "withdraw", rev) == PENDING
+    assert not reg.tuples.active
+    assert "tuple_sync_failed" not in types(reg)
+    assert not reg.out_of_step("dlg-124")
+
+
+def test_a_delete_that_keeps_failing_is_recorded_not_raised(tmp_path):
+    """The withdrawal is already in the log and stands. What must not happen is
+    the log claiming authority ended, or nobody being told that it has not."""
+    reg, rev = flaky_effective(tmp_path)
+    reg.tuples.failures = 99
+    assert reg.act("dlg-124", BOB, "withdraw", rev) == PENDING
+    assert reg.state("dlg-124") == PENDING
+    assert reg.tuples.active                      # the copy is still there
+    assert reg.out_of_step("dlg-124")
+    failed = [e for e in reg.entries() if e["type"] == "tuple_sync_failed"][-1]
+    assert failed["wanted"] == "absent" and failed["attempts"] == 3
+    after = types(reg)[types(reg).index("tuple_sync_failed"):]
+    assert "grant_ceased_to_be_effective" not in after
+    assert "tuple_deleted" not in after
+
+
+def test_the_stale_tuple_goes_as_soon_as_anything_asks_again(tmp_path):
+    reg, rev = flaky_effective(tmp_path)
+    reg.tuples.failures = 99
+    reg.act("dlg-124", BOB, "withdraw", rev)
+    reg.tuples.failures = 0
+    assert reg.drop_stale_tuple("dlg-124") is True
+    assert not reg.tuples.active
+    assert not reg.out_of_step("dlg-124")
+    assert types(reg)[-2:] == ["tuple_deleted", "grant_ceased_to_be_effective"]
+    # ...and the cause is still the withdrawal, not the repair.
+    assert reg.why_not_effective("dlg-124") == {"kind": "withdraw", "by": BOB}
+
+
+def test_dropping_a_stale_tuple_never_touches_an_effective_grant(tmp_path):
+    reg, _ = flaky_effective(tmp_path)
+    assert reg.drop_stale_tuple("dlg-124") is False
+    assert reg.tuples.active
+    reg.tuples.active.clear()       # missing, but it is not this door's to write
+    assert reg.drop_stale_tuple("dlg-124") is False
+    assert not reg.tuples.active
+
+
+def test_a_failed_write_is_recorded_and_the_next_act_repairs_it(tmp_path):
+    reg = Register(log_path=tmp_path / "register.log.jsonl",
+                   tuples=FlakyTuples(failures=99), retry_delays=(0, 0))
+    rev = propose(reg, {"op": "named", "grantor": ALICE},
+                  grantors=(ALICE,), principal=(ALICE,))
+    assert approve(reg, ALICE, rev) == EFFECTIVE
+    assert not reg.tuples.active and reg.out_of_step("dlg-124")
+    assert "grant_became_effective" not in types(reg)
+    reg.tuples.failures = 0
+    approve(reg, ALICE, rev)
+    assert reg.tuples.active and not reg.out_of_step("dlg-124")
+
+
+def test_reconciliation_clears_the_out_of_step_mark(tmp_path):
+    reg, rev = flaky_effective(tmp_path)
+    reg.tuples.failures = 99
+    reg.act("dlg-124", BOB, "withdraw", rev)
+    reg.tuples.failures = 0
+    assert reg.reconcile()["tuples_deleted"] == 1
+    assert not reg.out_of_step("dlg-124")
+
+
+def test_closing_with_the_engine_down_keeps_the_graph_until_authority_is_gone(tmp_path):
+    reg, _ = flaky_effective(tmp_path)
+    reg.tuples.failures = 99
+    assert reg.close("dlg-124", ALICE) == CLOSED
+    assert reg.tuples.active and reg.tuples.graph
+    assert reg.out_of_step("dlg-124")

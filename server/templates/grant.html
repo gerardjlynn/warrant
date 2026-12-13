@@ -24,6 +24,18 @@
   </div>
 </div>
 
+{% if out_of_step %}
+<div class="notice deny">
+  {% if authority %}The policy engine's copy is out of step: this grant is
+  agreed, but OpenFGA did not take the change, so the agent's calls are still
+  refused. Any further answer here, or <code>make bootstrap</code>, tries again.
+  {% else %}The policy engine's copy is out of step: OpenFGA did not take the
+  change. The record above is what counts, and the agent's calls are refused
+  on it; its next call, or <code>make bootstrap</code>, puts the copy right.
+  {% endif %}
+</div>
+{% endif %}
+
 <h2>Where it stands</h2>
 <ul class="agree">
 {% for a in agreement %}

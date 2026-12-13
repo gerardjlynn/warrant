@@ -120,7 +120,22 @@ def _authorize(claims: dict, request_id: str, action: str, resource: str,
                      grant_state_at_decision=grant_state)
         audit(**event)
         raise ToolDenied(503, "pdp_unavailable")
-    decision, reason, decisive = pdp.decide(policy_checks, action)
+    # The register's log is the record and the active tuple is its copy. When
+    # the copy says a delegation is active and the record says it is not -- a
+    # withdrawal was logged and the tuple delete then failed -- the record
+    # wins: the call is decided as if check 4 had failed, and this call is the
+    # one that gets the copy put right. `policy_checks` is logged as the engine
+    # answered, with `tuple_out_of_step` beside it.
+    out_of_step = (not unresolved and grant_state != register.EFFECTIVE
+                   and policy_checks.get("delegation_active"))
+    if out_of_step:
+        try:
+            REGISTER.drop_stale_tuple(delegation)
+        except Exception:
+            pass  # the denial below does not depend on the repair
+    decision, reason, decisive = pdp.decide(
+        {**policy_checks, "delegation_active": False} if out_of_step
+        else policy_checks, action)
     if unresolved and decisive != "rep_assigned":
         # No delegation applies. Deny and say so -- unless check 1 already gave
         # the more specific answer, which does not depend on any grant.
@@ -135,6 +150,8 @@ def _authorize(claims: dict, request_id: str, action: str, resource: str,
                  grant_state_at_decision=grant_state)
     if decisive:
         event["decisive_check"] = decisive
+    if out_of_step:
+        event["tuple_out_of_step"] = True
     event.update(extra or {})
     audit(**event)
     if decision != "allow":

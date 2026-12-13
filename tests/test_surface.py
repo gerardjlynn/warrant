@@ -472,3 +472,26 @@ def test_a_sign_in_that_does_not_complete_gets_a_page_not_an_error(app):
     r = client.get("/surface/callback?code=x&state=unknown")
     assert r.status_code == 200
     assert "Sign-in did not complete" in r.text
+
+
+# ---------------- when the policy engine's copy is out of step ----------------
+
+def test_a_withdrawal_the_engine_did_not_take_says_so_and_still_holds(
+        app, tmp_path, monkeypatch):
+    import requests as rq
+    client, reg = app
+    rev = effective_grant(reg)
+
+    def down(grant_id, request):
+        raise rq.ConnectionError("openfga did not answer")
+
+    monkeypatch.setattr(reg.tuples, "delete_active", down)
+    monkeypatch.setattr(reg, "retry_delays", (0, 0))
+    r = sign_in(client, BOB).post(
+        "/surface/grants/dlg-1/acts",
+        data={"act_type": "withdraw", "grant_revision": rev})
+    assert r.status_code == 200
+    assert "The agent cannot act under this grant" in r.text
+    assert "out of step" in r.text
+    api = register_api._view("dlg-1")      # what the HTTP door returns
+    assert api["state"] == PENDING and api["policy_copy_out_of_step"] is True

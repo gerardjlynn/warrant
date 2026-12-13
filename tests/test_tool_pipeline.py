@@ -31,7 +31,8 @@ ALL_PASS = {"rep_assigned": True, "principal_bound": True, "actor_bound": True,
 class Recorder:
     """Stands in for the three things a tool call must not skip."""
 
-    def __init__(self, monkeypatch, checks=None, claims=CLAIMS, applicable=None):
+    def __init__(self, monkeypatch, checks=None, claims=CLAIMS, applicable=None,
+                 grant_state="effective"):
         self.batch_checks, self.events, self.store_writes = [], [], []
         self.checks = dict(checks or ALL_PASS)
 
@@ -60,7 +61,8 @@ class Recorder:
         monkeypatch.setattr(core, "audit", audit)
         monkeypatch.setattr(core.orders, "issue_refund", issue_refund)
         monkeypatch.setattr(core.auth, "validate", validate)
-        monkeypatch.setattr(core, "REGISTER", FakeRegister(applicable))
+        self.register = FakeRegister(applicable, grant_state)
+        monkeypatch.setattr(core, "REGISTER", self.register)
 
     def assert_invariant(self):
         """Whatever happened, it is not possible to have moved money without
@@ -73,14 +75,23 @@ class Recorder:
 
 
 class FakeRegister:
-    def __init__(self, applicable=None):
+    def __init__(self, applicable=None, grant_state="effective"):
         self._applicable = ["dlg-1"] if applicable is None else applicable
+        self._state = grant_state
+        self.dropped = []
+        self.drop_fails = False
 
     def applicable(self, subject, actor, account, scope):
         return list(self._applicable)
 
     def state(self, grant_id):
-        return "effective"
+        return self._state
+
+    def drop_stale_tuple(self, grant_id):
+        self.dropped.append(grant_id)
+        if self.drop_fails:
+            raise RuntimeError("openfga did not answer")
+        return True
 
 
 def refund(rec, amount_cents=1000, order_id="1042"):
@@ -181,3 +192,53 @@ def test_the_read_paths_are_checked_and_audited_too(monkeypatch):
     assert len(rec.batch_checks) == 1
     # A read carries no amount, so the cap check is not in the set at all.
     assert "refund_within_cap" not in rec.events[-1]["policy_checks"]
+
+
+# ---------------- the record outranks its copy ----------------
+
+@pytest.mark.parametrize("state", ["pending", "blocked"])
+def test_a_tuple_that_outlived_its_grant_allows_nothing(monkeypatch, state):
+    """A withdrawal is logged, then the tuple delete fails. The policy engine
+    still says the delegation is active; the register's record says it is not.
+    The record is the authority and the tuple is its copy, so the call is
+    denied -- and it is this call that gets the copy put right."""
+    rec = Recorder(monkeypatch, grant_state=state)
+    out = refund(rec)
+    assert isinstance(out, core.ToolDenied) and out.reason == "delegation_revoked"
+    assert rec.store_writes == []
+    event = rec.events[-1]
+    assert event["decision"] == "deny"
+    assert event["tuple_out_of_step"] is True
+    assert event["policy_checks"]["delegation_active"] is True   # as answered
+    assert rec.register.dropped == ["dlg-1"]
+
+
+def test_the_denial_does_not_depend_on_the_repair_working(monkeypatch):
+    rec = Recorder(monkeypatch, grant_state="pending")
+    rec.register.drop_fails = True
+    out = refund(rec)
+    assert isinstance(out, core.ToolDenied) and out.reason == "delegation_revoked"
+    assert rec.store_writes == []
+
+
+def test_a_stale_tuple_does_not_open_the_read_paths_either(monkeypatch):
+    rec = Recorder(monkeypatch, grant_state="pending")
+    with pytest.raises(core.ToolDenied) as denied:
+        core.get_order("Bearer t", order_id="1042")
+    assert denied.value.reason == "delegation_revoked"
+    rec.assert_invariant()
+
+
+def test_a_more_specific_denial_still_speaks_first(monkeypatch):
+    rec = Recorder(monkeypatch, grant_state="pending",
+                   checks={**ALL_PASS, "rep_assigned": False})
+    out = refund(rec)
+    assert out.reason == "rep_not_assigned"
+    assert rec.register.dropped == ["dlg-1"]
+
+
+def test_an_effective_grant_is_left_alone(monkeypatch):
+    rec = Recorder(monkeypatch)
+    refund(rec)
+    assert rec.register.dropped == []
+    assert "tuple_out_of_step" not in rec.events[-1]

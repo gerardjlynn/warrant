@@ -1,4 +1,4 @@
-.PHONY: lock up bootstrap token test down surface walkthrough try-refund console
+.PHONY: lock up bootstrap token test down surface walkthrough try-refund console check-withdrawal
 
 VENV = .venv/bin
 
@@ -49,6 +49,11 @@ demo:
 
 demo-curl:
 	./scripts/demo_curl.sh
+
+# The withdraw path against the real stack, including a tuple that outlives
+# its withdrawal. The unit tests stub the policy engine; this does not.
+check-withdrawal: $(VENV)/python
+	$(VENV)/python scripts/check_withdrawal.py
 
 revoke:
 	$(VENV)/python scripts/revoke_delegation.py
