@@ -690,3 +690,52 @@ def test_closing_with_the_engine_down_keeps_the_graph_until_authority_is_gone(tm
     assert reg.close("dlg-124", ALICE) == CLOSED
     assert reg.tuples.active and reg.tuples.graph
     assert reg.out_of_step("dlg-124")
+
+
+# ---------------- after the cold read of the above ----------------
+
+def test_the_call_path_tries_once_and_does_not_fill_the_log(tmp_path):
+    """A denied call must not wait out the retries, and an engine that stays
+    down must not add an entry per call."""
+    reg, rev = flaky_effective(tmp_path)
+    reg.tuples.failures = 99
+    reg.act("dlg-124", BOB, "withdraw", rev)
+    assert types(reg).count("tuple_sync_failed") == 1
+    reg.tuples.failures = 1                 # a second attempt would succeed
+    assert reg.drop_stale_tuple("dlg-124") is False
+    assert reg.tuples.active
+    assert types(reg).count("tuple_sync_failed") == 1
+
+
+def test_the_remove_only_door_cannot_write_even_if_the_grant_turns_effective(tmp_path):
+    """drop_stale_tuple checks the state and then settles; an approval can land
+    between the two. The settle it asks for must not write."""
+    reg, _ = flaky_effective(tmp_path)
+    reg.tuples.active.clear()
+    reg._settle("dlg-124", via="call_path", remove_only=True)
+    assert not reg.tuples.active
+
+
+def test_a_malformed_answer_from_the_engine_is_recorded_like_no_answer(tmp_path):
+    reg, rev = flaky_effective(tmp_path)
+
+    def garbled(grant_id, request):
+        raise ValueError("not json")
+
+    reg.tuples.present = garbled
+    assert reg.act("dlg-124", BOB, "withdraw", rev) == PENDING
+    assert reg.out_of_step("dlg-124")
+
+
+def test_reconciliation_finishes_a_close_the_engine_did_not_take(tmp_path):
+    """Closing with the engine down leaves the active tuple and the graph
+    tuples. No call repairs a closed grant -- it no longer resolves -- so
+    bootstrap's reconciliation has to remove both."""
+    reg, _ = flaky_effective(tmp_path)
+    reg.tuples.failures = 99
+    reg.close("dlg-124", ALICE)
+    reg.tuples.failures = 0
+    reg.reconcile()
+    assert not reg.tuples.active
+    assert not reg.tuples.graph
+    assert not reg.out_of_step("dlg-124")

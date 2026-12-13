@@ -94,6 +94,19 @@ def last_decision() -> dict:
     return json.loads(AUDIT_LOG.read_text().splitlines()[-1])
 
 
+def restore() -> None:
+    """Leave the grant effective, as it was found, however the run ended."""
+    try:
+        reg = Register()
+        for grant_id in reg.applicable("rep-alice", ENV["KC_AGENT_CLIENT_ID"],
+                                       "acme", "refunds:issue"):
+            if reg.state(grant_id) != EFFECTIVE:
+                print(f"restoring {grant_id}: {act(grant_id, 'approve')}")
+    except Exception as e:
+        print(f"could not restore the grant ({type(e).__name__}): "
+              "run `make bootstrap`")
+
+
 def serving() -> bool:
     try:
         requests.get(f"{API}/docs", timeout=2)
@@ -160,6 +173,7 @@ if __name__ == "__main__":
     try:
         code = main()
     finally:
+        restore()
         if server is not None:
             server.terminate()
             server.wait()

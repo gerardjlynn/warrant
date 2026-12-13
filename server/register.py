@@ -670,7 +670,7 @@ class Register:
     # -- the tuple follows the recomputation --
 
     def _settle(self, grant_id: str, by: str | None = None,
-                via: str = "operator") -> str:
+                via: str = "operator", remove_only: bool = False) -> str:
         """Every act recomputes the condition and the tuple follows.
 
         Ordering: the act is already logged and fsynced. Only then is the tuple
@@ -685,8 +685,14 @@ class Register:
         # with nothing to say so, so the move is tried again, and if it still
         # will not go the log says that instead of raising: the act stands
         # either way, and `out_of_step` is how anything else finds out.
+        # `remove_only` is the tool pipeline's door: one attempt, so a denied
+        # call does not wait out the retries, and never a write, even if an
+        # approval landed since the caller looked.
+        if remove_only and want:
+            return state
+        waits = (0,) if remove_only else (0, *self.retry_delays)
         moved, error = None, None
-        for wait in (0, *self.retry_delays):
+        for wait in waits:
             if wait:
                 time.sleep(wait)
             try:
@@ -697,13 +703,15 @@ class Register:
                     moved = ("deleted", self.tuples.delete_active(grant_id, request))
                 error = None
                 break
-            except requests.RequestException as e:
-                error = e
+            except (requests.RequestException, ValueError) as e:
+                error = e           # no answer, or one that was not an answer
         if error is not None:
+            if remove_only and self.out_of_step(grant_id):
+                return state        # already on record; not once per call
             self._append(via=via, type="tuple_sync_failed", grant_id=grant_id,
                          grant_revision=grant["revision"], grantor=by,
                          state=state, wanted="present" if want else "absent",
-                         attempts=1 + len(self.retry_delays),
+                         attempts=len(waits),
                          error=type(error).__name__)
             return state
         if moved is None:
@@ -746,12 +754,14 @@ class Register:
         delegation is active and the record says it is not. It only ever
         removes: writing a missing tuple is left to an act or to bootstrap, so
         a call racing an approval cannot put authority back that a withdrawal
-        has just taken away.
+        has just taken away. A closed grant never gets here -- it no longer
+        resolves, so its calls are denied before this is asked -- and is put
+        right by `reconcile`.
         """
         if compute_state(self.grant(grant_id)) == EFFECTIVE:
             return False
         before = len(self.entries())
-        self._settle(grant_id, via="call_path")
+        self._settle(grant_id, via="call_path", remove_only=True)
         return any(e["type"] == "tuple_deleted" for e in self.entries()[before:])
 
     def reconcile(self) -> dict:
@@ -778,6 +788,11 @@ class Register:
             elif state != EFFECTIVE and present:
                 self.tuples.delete_active(grant_id, request)
                 deleted += 1
+            if state == CLOSED:
+                # A close made while the engine was down left these behind,
+                # and no call repairs a closed grant. A no-op when they went
+                # at the close, which is the ordinary case.
+                self.tuples.delete_graph(grant_id, request)
         summary = {"grants": len(self.grants()), "tuples_written": written,
                    "tuples_deleted": deleted}
         self._append(type="startup_reconciliation", **summary)

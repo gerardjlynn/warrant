@@ -463,7 +463,10 @@ because this is a demo that runs on one machine.
   `tuple_out_of_step`, and that call deletes the tuple. The other direction
   (agreed in the record, tuple never written) is denied by the PDP and waits
   for the next act on the grant or the next `make bootstrap`; the call path
-  only ever removes. The server still does not reconcile at startup.
+  only ever removes, and tries once. A grant closed while the engine was down
+  is refused like any closed grant (it no longer resolves) and its tuples are
+  removed by the next `make bootstrap`, not by a call. The server still does
+  not reconcile at startup.
 - **The refund cap is per call.** There is no running total per grant, per day
   or per ticket.
 - **No locking.** The register and the demo order store assume one request at a

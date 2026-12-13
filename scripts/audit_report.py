@@ -79,7 +79,10 @@ def delegations(events: list[dict]) -> None:
                 print(f"    {'':<10} -> effective on {e['grantor']}'s act"
                       + (f", tuple written in {latency}ms" if latency else ""))
             elif t == "grant_ceased_to_be_effective":
-                print(f"    {'':<10} -> {e['state']} on {e['grantor']}'s act"
+                cause = ("a stale tuple removed at call time"
+                         if e.get("via") == "call_path"
+                         else f"{e['grantor']}'s act")
+                print(f"    {'':<10} -> {e['state']} on {cause}"
                       + (f", tuple deleted in {latency}ms" if latency else ""))
             elif t == "grant_closed":
                 why = f": {e['close_reason']}" if e.get("close_reason") else ""

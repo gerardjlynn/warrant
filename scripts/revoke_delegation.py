@@ -69,6 +69,14 @@ entries = reg.entries()
 act = next(e for e in reversed(entries) if e["type"] == "act_recorded")
 latency = next((e["tuple_write_latency_ms"] for e in reversed(entries)
                 if e["type"] == "tuple_deleted"), None)
-print(f"revoked {grant_id}: {act['grantor']} withdrew their approval on "
-      f"{revision} (via={act['via']}, authenticated by {GRANTOR_CLIENT_ID}); "
-      f"grant is now {state}, active_delegation tuple deleted in {latency}ms")
+said = (f"revoked {grant_id}: {act['grantor']} withdrew their approval on "
+        f"{revision} (via={act['via']}, authenticated by {GRANTOR_CLIENT_ID}); "
+        f"grant is now {state}, ")
+if reg.out_of_step(grant_id):
+    # The withdrawal is recorded and the tool server refuses on the record,
+    # but this must not claim a delete that did not happen.
+    print(said + "but OpenFGA did NOT take the delete: the active_delegation "
+          "tuple is still there. Calls are refused on the register's record; "
+          "the next call or `make bootstrap` removes the tuple.")
+else:
+    print(said + f"active_delegation tuple deleted in {latency}ms")
