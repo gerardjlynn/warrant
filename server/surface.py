@@ -24,7 +24,6 @@ against a session cookie and never reaches the page.
 
 import base64
 import hashlib
-import html
 import json
 import os
 import secrets
@@ -38,7 +37,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from .auth import GrantorAuthError, validate_grantor
-from .config import AUDIT_LOG, GRANTOR_CLIENT_ID, ISSUER
+from .config import AUDIT_LOG, GRANTOR_CLIENT_ID, ISSUER, KC_URL
 from .register import (EFFECTIVE, RegisterRejected, compute_state,
                        counted_acts, standing_acts)
 from .register_api import REGISTER
@@ -69,8 +68,24 @@ def _session(request: Request) -> dict | None:
 
 # ---------------- login ----------------
 
+def _keycloak_down(request: Request):
+    return _page(
+        "Keycloak is not running",
+        # Plain text: the template escapes it.
+        f"Sign-in goes through Keycloak at {KC_URL}, and it did not answer. "
+        "Run `make bootstrap` to bring the stack up, then sign in again.",
+        request, deny=True, status_code=503)
+
+
 @router.get("/login")
-def login():
+def login(request: Request):
+    # The redirect below hands the browser to Keycloak. If Keycloak is down the
+    # browser shows its own connection error, which says nothing about what to
+    # run; asking first lets this page say it. Any answer at all will do.
+    try:
+        requests.get(ISSUER, timeout=2)
+    except requests.RequestException:
+        return _keycloak_down(request)
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(
         hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
@@ -88,18 +103,22 @@ def login():
 
 
 @router.get("/callback")
-def callback(code: str = "", state: str = ""):
+def callback(request: Request, code: str = "", state: str = ""):
     verifier = PENDING_LOGINS.pop(state, None)
     if not code or verifier is None:
         return _page("Sign-in did not complete",
-                     "<p>Start again from <a href='/surface'>the grant list</a>.</p>")
-    r = requests.post(TOKEN, data={
-        "grant_type": "authorization_code", "code": code,
-        "client_id": GRANTOR_CLIENT_ID, "redirect_uri": REDIRECT_URI,
-        "code_verifier": verifier})
+                     "Start again from the grant list (all grants, above).",
+                     request)
+    try:
+        r = requests.post(TOKEN, data={
+            "grant_type": "authorization_code", "code": code,
+            "client_id": GRANTOR_CLIENT_ID, "redirect_uri": REDIRECT_URI,
+            "code_verifier": verifier}, timeout=10)
+    except requests.RequestException:
+        return _keycloak_down(request)
     if r.status_code != 200:
         return _page("Sign-in was refused",
-                     f"<pre>{html.escape(r.text[:400])}</pre>")
+                     r.text[:400], request, deny=True)
     token = r.json()["access_token"]
     try:
         username = validate_grantor(token)
@@ -108,7 +127,7 @@ def callback(code: str = "", state: str = ""):
         # attribute is one the register would refuse anyway, and finding that
         # out here rather than on the first act is the kinder failure.
         return _page("That sign-in cannot act on a grant",
-                     f"<p class=deny>{html.escape(e.reason)}</p>")
+                     e.reason, request, deny=True)
     sid = secrets.token_urlsafe(24)
     SESSIONS[sid] = {"token": token, "username": username,
                      "expires": time.time() + 600}
@@ -206,7 +225,31 @@ def _recent_decisions(grant_id: str, limit: int = 4) -> list[dict]:
                          "reason": e["reason"],
                          "state": e.get("grant_state_at_decision"),
                          "ts": e["ts"]})
-    return rows[-limit:][::-1]
+    rows = rows[-limit:][::-1]
+    for row in rows:
+        row["why"] = _why_denied(grant_id, row)
+    return rows
+
+
+WHY = {
+    "withdraw": "{by} withdrew approval",
+    "refuse": "{by} refused",
+    "revised": "{by} changed the terms, and the new ones are waiting on approval",
+    "closed": "{by} retired the request",
+    "never_effective": "never approved in full",
+}
+
+
+def _why_denied(grant_id: str, row: dict) -> str | None:
+    """`delegation_revoked` is the policy engine's one word for "this grant is
+    not in effect", whatever the cause. Beside a state of `pending` that left
+    the reader to infer whether someone withdrew or the terms were still
+    waiting, so the row says which -- as of the call, not as of now."""
+    if row["reason"] != "delegation_revoked":
+        return None
+    cause = REGISTER.why_not_effective(grant_id, at=row["ts"])
+    text = WHY.get(cause["kind"])
+    return text.format(by=cause["by"]) if text else None
 
 
 def _holds(grant_id: str) -> list[dict]:
@@ -274,10 +317,12 @@ def _grant_view(grant_id: str, username: str) -> dict:
     }
 
 
-def _page(heading: str, body: str, request: Request = None, deny: bool = False):
+def _page(heading: str, body: str, request: Request = None, deny: bool = False,
+          status_code: int = 200):
     return templates.TemplateResponse(
         request, "message.html",
-        {"heading": heading, "body": body, "deny": deny, "username": None})
+        {"heading": heading, "body": body, "deny": deny, "username": None},
+        status_code=status_code)
 
 
 # ---------------- the pages ----------------

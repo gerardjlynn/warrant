@@ -468,6 +468,42 @@ class Register:
         read would report effective for a grant whose authority has ended."""
         return compute_state(self.grant(grant_id))
 
+    def why_not_effective(self, grant_id: str, at: float | None = None) -> dict:
+        """What had last ended this grant's authority as of `at` (now, if not
+        given): {"kind": ..., "by": ...}.
+
+        The policy engine has one word for "no active delegation", and so a
+        denied call reads the same whether someone took their approval back,
+        the terms changed and are waiting on fresh answers, or nobody had
+        agreed in the first place. The log can tell them apart: the entry that
+        preceded the grant ceasing to be effective is the cause. Kinds are
+        `withdraw`, `refuse`, `revised`, `closed`, `never_effective`, and
+        `effective` when the log says authority had not ended at that moment.
+        """
+        # Each change of standing, dated by the entry that caused it: a
+        # withdrawal counts from the moment it was logged, not from the later
+        # entry recording that the tuple went, so a call denied between the
+        # two is still explained by it.
+        marks = [(float("-inf"), {"kind": "never_effective", "by": None})]
+        last = None
+        for e in self.entries():
+            if e.get("grant_id") != grant_id:
+                continue
+            t = e["type"]
+            if t == "act_recorded":
+                last = (e["ts"], {"kind": e["act_type"], "by": e["grantor"]})
+            elif t == "revision_superseded":
+                last = (e["ts"], {"kind": "revised", "by": e["grantor"]})
+            elif t == "grant_closed":
+                last = (e["ts"], {"kind": "closed", "by": e["grantor"]})
+            elif t == "grant_became_effective":
+                marks.append((e["ts"], {"kind": "effective", "by": None}))
+            elif t == "grant_ceased_to_be_effective" and last:
+                marks.append(last)
+        if at is None:
+            return marks[-1][1]
+        return [cause for ts, cause in marks if ts <= at][-1]
+
     def _reject(self, reason, grant_id, via="operator", **detail):
         self._append(via=via, type=detail.pop("entry_type", "act_rejected"),
                      grant_id=grant_id, reason=reason, **detail)
