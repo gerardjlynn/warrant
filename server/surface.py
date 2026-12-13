@@ -70,10 +70,11 @@ def _session(request: Request) -> dict | None:
 
 def _keycloak_down(request: Request):
     return _page(
-        "Keycloak is not running",
+        "Keycloak did not answer",
         # Plain text: the template escapes it.
         f"Sign-in goes through Keycloak at {KC_URL}, and it did not answer. "
-        "Run `make bootstrap` to bring the stack up, then sign in again.",
+        "If the stack is down, run `make bootstrap` to bring it up, then sign "
+        "in again.",
         request, deny=True, status_code=503)
 
 

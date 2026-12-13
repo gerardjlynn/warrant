@@ -253,9 +253,11 @@ def _stack_env(env_file: Path | None = None) -> dict | None:
 
 
 def _port_open(host: str, port: int) -> bool:
-    with socket.socket() as s:
-        s.settimeout(0.5)
-        return s.connect_ex((host, port)) == 0
+    try:  # create_connection tries every address the name has, v4 and v6
+        socket.create_connection((host, port), timeout=0.5).close()
+        return True
+    except OSError:
+        return False
 
 
 def preflight(env_file: Path | None = None, port_open=None) -> str | None:
@@ -478,7 +480,10 @@ def state():
     return {"status": console.status, "running": console.running,
             "tickets": TICKETS, "remaining": console.queue.remaining,
             "grant_url": grant_url(),
-            "problem": None if console.running else preflight()}
+            # By status, not by whether the task is done: the page asks again
+            # on seeing a run stop, and that event is sent from inside the task.
+            "problem": (None if console.status in ("starting", "running")
+                        else preflight())}
 
 
 @app.get("/events")

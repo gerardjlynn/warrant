@@ -236,3 +236,19 @@ def test_without_a_bootstrap_the_grant_link_is_the_grant_list(tmp_path,
     monkeypatch.setattr(console, "ENV_FILE", tmp_path / "missing")
     state = TestClient(console.app).get("/state").json()
     assert state["grant_url"].endswith("/surface")
+
+
+def test_a_run_that_has_just_stopped_is_looked_at_again(tmp_path, monkeypatch):
+    """The page asks again when it sees the run stop, and that event is sent
+    from inside the task: the task is not yet done when the question arrives."""
+    class StillWindingUp:
+        def done(self):
+            return False
+
+    monkeypatch.setattr(console, "ENV_FILE", env_file(tmp_path))
+    monkeypatch.setattr(console, "_port_open", lambda h, p: False)
+    monkeypatch.setattr(console.console, "task", StillWindingUp())
+    monkeypatch.setattr(console.console, "status", "stopped")
+    assert "make bootstrap" in TestClient(console.app).get("/state").json()["problem"]
+    monkeypatch.setattr(console.console, "status", "running")
+    assert TestClient(console.app).get("/state").json()["problem"] is None
