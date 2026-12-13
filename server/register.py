@@ -267,6 +267,11 @@ def _active_tuple(grant_id: str, request: dict) -> dict:
             "object": f"account:{request['account']}"}
 
 
+# Seconds. Without one a request to an OpenFGA that accepts the connection and
+# says nothing never returns, and neither does the withdrawal waiting on it.
+FGA_TIMEOUT = 5
+
+
 class OpenFGATuples:
     """The register's only side effect outside its own log."""
 
@@ -292,6 +297,7 @@ class OpenFGATuples:
                 f"{FGA_URL}/stores/{FGA_STORE_ID}/write",
                 json={key: {"tuple_keys": [tuple_key]},
                       "authorization_model_id": FGA_MODEL_ID},
+                timeout=FGA_TIMEOUT,
             )
             if r.status_code == 400 and ("already exists" in r.text
                                          or "cannot delete" in r.text):
@@ -315,6 +321,7 @@ class OpenFGATuples:
                                 "relation": "grant_proposer",
                                 "object": f"account:{account}"},
                   "authorization_model_id": FGA_MODEL_ID},
+            timeout=FGA_TIMEOUT,
         )
         r.raise_for_status()
         return bool(r.json().get("allowed"))
@@ -325,6 +332,7 @@ class OpenFGATuples:
             f"{FGA_URL}/stores/{FGA_STORE_ID}/read",
             json={"tuple_key": {"user": key["user"], "relation": key["relation"],
                                 "object": key["object"]}},
+            timeout=FGA_TIMEOUT,
         )
         r.raise_for_status()
         return bool(r.json().get("tuples"))
@@ -343,9 +351,12 @@ class OpenFGATuples:
 # ---------------- the register ----------------
 
 class Register:
-    def __init__(self, log_path=REGISTER_LOG, tuples=None):
+    def __init__(self, log_path=REGISTER_LOG, tuples=None,
+                 retry_delays=(0.2, 0.6)):
         self.log_path = Path(log_path)
         self.tuples = tuples if tuples is not None else OpenFGATuples()
+        # Waits before the second and third attempts to move the active tuple.
+        self.retry_delays = retry_delays
 
     # -- log --
 
@@ -626,8 +637,10 @@ class Register:
         state = self._settle(grant_id, by=by, via=via)
         # Only once the authority is gone: the graph tuples materialize a
         # request that no longer exists, and nothing checks them for a grant
-        # that can no longer resolve.
-        self.tuples.delete_graph(grant_id, request)
+        # that can no longer resolve. If the active tuple would not go they
+        # stay, and so does the mark saying the copy is out of step.
+        if not self.out_of_step(grant_id):
+            self.tuples.delete_graph(grant_id, request)
         return state
 
     # -- the authenticated door --
@@ -657,7 +670,7 @@ class Register:
     # -- the tuple follows the recomputation --
 
     def _settle(self, grant_id: str, by: str | None = None,
-                via: str = "operator") -> str:
+                via: str = "operator", remove_only: bool = False) -> str:
         """Every act recomputes the condition and the tuple follows.
 
         Ordering: the act is already logged and fsynced. Only then is the tuple
@@ -666,24 +679,90 @@ class Register:
         """
         grant = self.grant(grant_id)
         request, state = grant["request"], compute_state(grant)
-        present = self.tuples.present(grant_id, request)
-        if state == EFFECTIVE and not present:
-            ms = self.tuples.write_active(grant_id, request)
-            self._append(via=via, type="tuple_written", grant_id=grant_id,
+        want = state == EFFECTIVE
+        # The policy engine can fail to answer. A withdrawal whose delete was
+        # tried once and dropped would leave the agent's authority standing
+        # with nothing to say so, so the move is tried again, and if it still
+        # will not go the log says that instead of raising: the act stands
+        # either way, and `out_of_step` is how anything else finds out.
+        # `remove_only` is the tool pipeline's door: one attempt, so a denied
+        # call does not wait out the retries, and never a write, even if an
+        # approval landed since the caller looked.
+        if remove_only and want:
+            return state
+        waits = (0,) if remove_only else (0, *self.retry_delays)
+        moved, error = None, None
+        for wait in waits:
+            if wait:
+                time.sleep(wait)
+            try:
+                present = self.tuples.present(grant_id, request)
+                if want and not present:
+                    moved = ("written", self.tuples.write_active(grant_id, request))
+                elif present and not want:
+                    moved = ("deleted", self.tuples.delete_active(grant_id, request))
+                error = None
+                break
+            except (requests.RequestException, ValueError) as e:
+                error = e           # no answer, or one that was not an answer
+        if error is not None:
+            if remove_only and self.out_of_step(grant_id):
+                return state        # already on record; not once per call
+            self._append(via=via, type="tuple_sync_failed", grant_id=grant_id,
                          grant_revision=grant["revision"], grantor=by,
-                         tuple_write_latency_ms=ms, state=state)
-            self._append(via=via, type="grant_became_effective",
-                         grant_id=grant_id, grant_revision=grant["revision"],
-                         grantor=by, state=state)
-        elif state != EFFECTIVE and present:
-            ms = self.tuples.delete_active(grant_id, request)
-            self._append(via=via, type="tuple_deleted", grant_id=grant_id,
-                         grant_revision=grant["revision"], grantor=by,
-                         tuple_write_latency_ms=ms, state=state)
-            self._append(via=via, type="grant_ceased_to_be_effective",
-                         grant_id=grant_id, grant_revision=grant["revision"],
-                         grantor=by, state=state)
+                         state=state, wanted="present" if want else "absent",
+                         attempts=len(waits),
+                         error=type(error).__name__)
+            return state
+        if moved is None:
+            if self.out_of_step(grant_id):
+                # Put right by something other than this register.
+                self._append(via=via, type="tuple_in_step", grant_id=grant_id,
+                             grant_revision=grant["revision"], state=state)
+            return state
+        what, ms = moved
+        self._append(via=via, type=f"tuple_{what}", grant_id=grant_id,
+                     grant_revision=grant["revision"], grantor=by,
+                     tuple_write_latency_ms=ms, state=state)
+        self._append(via=via, type=("grant_became_effective" if want
+                                    else "grant_ceased_to_be_effective"),
+                     grant_id=grant_id, grant_revision=grant["revision"],
+                     grantor=by, state=state)
         return state
+
+    def out_of_step(self, grant_id: str) -> bool:
+        """True while the last attempt to make the active tuple follow this
+        grant's state failed and nothing since has put it right."""
+        failed = False
+        for e in self.entries():
+            t = e["type"]
+            if t == "startup_reconciliation":
+                failed = False
+            elif e.get("grant_id") != grant_id:
+                continue
+            elif t == "tuple_sync_failed":
+                failed = True
+            elif t in ("tuple_written", "tuple_deleted", "tuple_in_step"):
+                failed = False
+        return failed
+
+    def drop_stale_tuple(self, grant_id: str) -> bool:
+        """Delete the active tuple of a grant the record says is not in effect.
+        True if one was there and went.
+
+        This is the door the tool pipeline uses when the policy engine says a
+        delegation is active and the record says it is not. It only ever
+        removes: writing a missing tuple is left to an act or to bootstrap, so
+        a call racing an approval cannot put authority back that a withdrawal
+        has just taken away. A closed grant never gets here -- it no longer
+        resolves, so its calls are denied before this is asked -- and is put
+        right by `reconcile`.
+        """
+        if compute_state(self.grant(grant_id)) == EFFECTIVE:
+            return False
+        before = len(self.entries())
+        self._settle(grant_id, via="call_path", remove_only=True)
+        return any(e["type"] == "tuple_deleted" for e in self.entries()[before:])
 
     def reconcile(self) -> dict:
         """Reconciliation, both ways. Run by `make bootstrap`; the server does
@@ -709,6 +788,11 @@ class Register:
             elif state != EFFECTIVE and present:
                 self.tuples.delete_active(grant_id, request)
                 deleted += 1
+            if state == CLOSED:
+                # A close made while the engine was down left these behind,
+                # and no call repairs a closed grant. A no-op when they went
+                # at the close, which is the ordinary case.
+                self.tuples.delete_graph(grant_id, request)
         summary = {"grants": len(self.grants()), "tuples_written": written,
                    "tuples_deleted": deleted}
         self._append(type="startup_reconciliation", **summary)

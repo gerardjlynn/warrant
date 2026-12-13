@@ -110,6 +110,10 @@ def _view(grant_id: str) -> dict:
                      else sorted(set(grant["request"]["grantors"])
                                  - set().union(*counted_acts(grant)))),
         "closed": grant.get("closed"),
+        # The last attempt to make the policy engine's tuple follow this state
+        # failed. A grant that is not effective is refused at call time all the
+        # same; one that is effective does not work until the tuple is written.
+        "policy_copy_out_of_step": REGISTER.out_of_step(grant_id),
     }
 
 

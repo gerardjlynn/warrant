@@ -367,6 +367,7 @@ make try-refund   # one refund as the agent, with the decision that governed it
 make mcp-server   # optional: run the MCP server in the foreground yourself
 make server       # optional: REST surface on :8090
 make demo-curl    # the Act I outcomes via curl, no LLM required
+make check-withdrawal  # the withdraw path against the live stack, no LLM
 
 make test         # the test suite; needs no running stack and no API key
 ```
@@ -450,12 +451,22 @@ because this is a demo that runs on one machine.
 - **Fixed:** a condition that named nobody, or asked for zero approvals, was
   satisfied the moment it was proposed. Proposal and revision now refuse it,
   and the evaluator reads any malformed condition as unsatisfied.
-- **The call-time check reads a copy.** "Checked on every call" means the PDP
+- **The call-time check reads a copy, and the record outranks it.** The PDP
   checks a tuple that the register writes when a grant becomes effective and
   deletes when it stops. The register's log is the record; the tuple is its
-  copy. If the delete fails after a withdrawal is logged, the tuple stays until
-  the next act on that grant or the next `make bootstrap`, which reconciles the
-  two. The server does not reconcile at startup, and nothing retries.
+  copy. Moving the tuple is tried three times. If it still fails, the log says
+  so (`tuple_sync_failed`), the grant's page and the register's API say the
+  copy is out of step, and the act stands. A tuple that outlives its grant
+  allows nothing: the tool pipeline already reads the grant's state from the
+  record on every call, and when the record says "not in effect" while the PDP
+  says "active", the call is denied `delegation_revoked`, logged with
+  `tuple_out_of_step`, and that call deletes the tuple. The other direction
+  (agreed in the record, tuple never written) is denied by the PDP and waits
+  for the next act on the grant or the next `make bootstrap`; the call path
+  only ever removes, and tries once. A grant closed while the engine was down
+  is refused like any closed grant (it no longer resolves) and its tuples are
+  removed by the next `make bootstrap`, not by a call. The server still does
+  not reconcile at startup.
 - **The refund cap is per call.** There is no running total per grant, per day
   or per ticket.
 - **No locking.** The register and the demo order store assume one request at a
@@ -466,8 +477,10 @@ because this is a demo that runs on one machine.
   two is closed.
 - **Reading a grant is not limited to its parties.** Any signed-in grantor can
   read any grant's terms and history.
-- **The tests stub the PDP.** No test runs against OpenFGA, so the model and its
-  refund-cap condition are exercised only by the walkthrough.
+- **The unit tests stub the PDP.** `make check-withdrawal` runs the withdraw
+  path against OpenFGA, including a tuple written back after a withdrawal; it
+  needs the stack and is not part of CI. The refund-cap condition is exercised
+  only by the walkthrough and the curl demo.
 
 ## Future work
 

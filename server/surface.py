@@ -313,6 +313,7 @@ def _grant_view(grant_id: str, username: str) -> dict:
         "holds": _holds(grant_id),
         # The consequence, in the terms an onlooker cares about. Everything else
         # on the page is machinery for deciding this one sentence.
+        "out_of_step": REGISTER.out_of_step(grant_id),
         "authority": compute_state(grant) == EFFECTIVE,
         "authority_scope": ", ".join(request["action_scope"]),
     }
